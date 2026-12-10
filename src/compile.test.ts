@@ -55,6 +55,22 @@ describe("compileCodemodeSource", () => {
     expect(result.code).toContain("JSON.stringify(hits)");
   });
 
+  it("recognizes and awaits Pi 1.9 api discovery without rewriting it as a tool", () => {
+    const result = compileCodemodeSource('const docs = api("read", { query: "files" });\ntext(docs);', {
+      tools: ["api", "read"],
+    });
+    expect(result.dialect).toBe("pi");
+    expect(result.code).toBe('const docs = await api("read", { query: "files" });\ntext(docs);');
+    expect(result.passes).toEqual(["await-async-calls(1)"]);
+    expect(result.warnings).toEqual([]);
+    expect(compileCodemodeSource(result.code).changed).toBe(false);
+  });
+
+  it("leaves a locally bound api function synchronous", () => {
+    const code = 'const api = (name) => name;\ntext(api("read"));';
+    expect(compileCodemodeSource(code).code).toBe(code);
+  });
+
   it("leaves an already-valid script alone", () => {
     const code = 'const file = await tools.read({ path: "a" });\ntext(file);';
     const result = compileCodemodeSource(code);

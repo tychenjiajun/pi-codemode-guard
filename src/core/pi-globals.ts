@@ -9,7 +9,7 @@
 // adding a helper is one edit, not three.
 
 /** Promise-returning lookup helpers Pi injects into the sandbox. */
-export const PI_LOOKUP_HELPERS = ["searchTools", "describeTool", "describeNamespace"] as const;
+export const PI_LOOKUP_HELPERS = ["api", "searchTools", "describeTool", "describeNamespace"] as const;
 
 /** Every non-tool identifier Pi injects into the codemode sandbox. */
 export const PI_SANDBOX_GLOBALS: readonly string[] = [
