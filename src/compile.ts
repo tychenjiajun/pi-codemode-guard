@@ -24,9 +24,9 @@
 //                                  generic fallback when no dialect claimed it
 //   5. unwrap-iife               — drop a redundant async IIFE wrapper
 //   6. rename-wrapper-params      — rename a top-level `const/let/class tools`
-//                                  (or `console`) that collides with pi's
+//                                  (or `console`) that collided with pi < 1.8.0's
 //                                  wrapper parameter (`(async (tools, console)
-//                                  => { … })`)
+//                                  => { … })`); a no-op on current pi
 //   7. translate-statements      — one statement-based pass over every dialect
 //                                  construct (OpenCode, Cloudflare, TanStack,
 //                                  Vercel, PTC, Codex) plus bare tool calls

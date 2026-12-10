@@ -2,13 +2,14 @@
 // Wrapper parameter renaming
 // ---------------------------------------------------------------------------
 //
-// Pi runs every codemode script as the body of a wrapper function:
+// pi < 1.8.0 ran every codemode script as the body of a wrapper function whose
+// parameters were the sandbox globals:
 //
 //   (async (tools, console) => { <script> })
 //
-// `tools` and `console` are parameters of that wrapper, so a *lexical*
-// declaration of either name at the top level of the script is a syntax error
-// in the sandbox — QuickJS rejects
+// `tools` and `console` were parameters of that wrapper, so a *lexical*
+// declaration of either name at the top level of the script was a syntax error
+// in the sandbox there — QuickJS rejected
 //
 //   const tools = await searchTools("wiki", { limit: 30 });
 //
@@ -19,6 +20,13 @@
 // the parameter binding) and declarations in nested scopes — `for (const
 // tools of …)`, blocks, nested functions, and an async IIFE the unwrap pass
 // has not removed all shadow the parameter without conflicting.
+//
+// pi 1.8.0 removed that collision (pi #11878): a script now runs as
+// `(async () => { <script> })` with `tools`, `console`, … defined on
+// `globalThis` (pi-codemode `runtime/prelude-source.ts`), so a top-level
+// lexical `tools` merely shadows the global and is legal. The pass is kept as
+// a safety net for older pi: it is a no-op where the collision cannot happen
+// (nothing to rename unless the script declares the name itself).
 //
 // The guard renames the colliding top-level binding and every reference that
 // resolves to it (`tools` -> `tools_`), so the script runs with exactly its

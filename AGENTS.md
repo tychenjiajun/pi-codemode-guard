@@ -47,7 +47,7 @@ Root files:
 - `cloudflare-names.ts` — Cloudflare's `sanitizeToolName` rules and `resolveCloudflarePath` (a `resolveToolPath` built with Cloudflare's spelling as the alternate identifier)
 - `replacements.ts` — Shared source-range replacement selection (`selectReplacements`) and splicing (`applyReplacements`)
 - `identifiers.ts` — pi's `toCodemodeIdentifier` rule
-- `pi-globals.ts` — the single home for the sandbox environment vocabulary: `PI_LOOKUP_HELPERS` (the promise-returning helpers — the await pass's `ASYNC_GLOBALS` and a detector signal), `PI_SANDBOX_GLOBALS` (every non-tool identifier pi injects), `PI_WRAPPER_PARAMS` (the parameters of pi's wrapper function `(async (tools, console) => { … })` — a top-level lexical declaration of either name is a sandbox syntax error, consumed by `passes/wrapper.ts`), `PI_SANDBOX_BUILTINS` and `JS_GLOBALS` (QuickJS builtins and ambient language globals verified present in the sandbox, so the translator never mistakes one for a provider namespace or a bare tool), and `PI_SANDBOX_HOST_GLOBALS` (the host/environment globals, each classified present-in-the-sandbox XOR absent-with-an-`UNSUPPORTED_GLOBALS`-row — never both, never neither — an invariant locked by table-driven tests in `dialect/signals.test.ts`, so the vocabulary cannot drift from the real sandbox). `JS_GLOBALS`/`PI_SANDBOX_BUILTINS`/`PI_SANDBOX_GLOBALS` are additionally reconciled against a **live sandbox probe** by `core/pi-globals.test.ts` (it runs `Object.getOwnPropertyNames(globalThis)` inside Pi's real QuickJS sandbox via `executeCodemode` and fails in both directions: an unclassified sandbox global, or a table entry the sandbox lacks)
+- `pi-globals.ts` — the single home for the sandbox environment vocabulary: `PI_LOOKUP_HELPERS` (the promise-returning helpers — the await pass's `ASYNC_GLOBALS` and a detector signal), `PI_SANDBOX_GLOBALS` (every non-tool identifier pi injects), `PI_WRAPPER_PARAMS` (the parameters of the wrapper pi < 1.8.0 exposed — `(async (tools, console) => { … })`, where a top-level lexical declaration of either name was a sandbox syntax error; pi ≥ 1.8.0 runs `(async () => { … })` with the globals on `globalThis`, so `passes/wrapper.ts` is a no-op safety net), `PI_SANDBOX_BUILTINS` and `JS_GLOBALS` (QuickJS builtins and ambient language globals verified present in the sandbox, so the translator never mistakes one for a provider namespace or a bare tool), and `PI_SANDBOX_HOST_GLOBALS` (the host/environment globals, each classified present-in-the-sandbox XOR absent-with-an-`UNSUPPORTED_GLOBALS`-row — never both, never neither — an invariant locked by table-driven tests in `dialect/signals.test.ts`, so the vocabulary cannot drift from the real sandbox). `JS_GLOBALS`/`PI_SANDBOX_BUILTINS`/`PI_SANDBOX_GLOBALS` are additionally reconciled against a **live sandbox probe** by `core/pi-globals.test.ts` (it runs `Object.getOwnPropertyNames(globalThis)` inside Pi's real QuickJS sandbox via `executeCodemode` and fails in both directions: an unclassified sandbox global, or a table entry the sandbox lacks)
 - `shims.ts` — The inline runtime shims the translator splices in (`OPENCODE_SEARCH_SHIM`, `CLOUDFLARE_SEARCH_SHIM`/`DESCRIBE_SHIM`, `CODEMODE_KEYS_SHIM`, `namespaceKeysShim`) and the Cloudflare platform-method registry (`CLOUDFLARE_PLATFORM_SHIMS`/`_UNSUPPORTED`/`_METHODS`)
 - `guards.ts` — `isRecord`
 - `lexical.ts` — `stripComments` for the unparseable-TypeScript signal fallback
@@ -59,7 +59,7 @@ Root files:
 - `program.ts` — JSON tool-call programs → `await tools.<id>({...})` JavaScript
 - `typescript.ts` — TypeScript syntax stripping via sucrase (TanStack's `execute_typescript`, Vercel's `{ js }`, DeepSeek PTC's `run_code`, and any stray TypeScript)
 - `iife.ts` — Redundant async-IIFE unwrapping
-- `wrapper.ts` — Renames a top-level lexical `tools`/`console` declaration that collides with pi's wrapper parameter (`renameWrapperParams(code)`, pass id `rename-wrapper-params(N)`); `var`/`function` declarations and nested-scope declarations are legal and left alone
+- `wrapper.ts` — Renames a top-level lexical `tools`/`console` declaration that collided with pi < 1.8.0's wrapper parameter (`renameWrapperParams(code)`, pass id `rename-wrapper-params(N)`); a no-op safety net on pi ≥ 1.8.0, where the script is `(async () => { … })` and the globals live on `globalThis`. `var`/`function` declarations and nested-scope declarations are legal and left alone
 - `await-inject.ts` — acorn-based missing-`await` repair (the pi #10555 bug)
 - `rewrite.ts` — catalog-aware `tools["a-b"]` → `tools.a_b` identifier rewriting (`rewriteToolIdentifiers(code, tools?)`)
 
@@ -106,7 +106,7 @@ Passes run in this order and each may be skipped independently:
 4. `tanstack-typescript` / `vercel-typescript` / `ptc-typescript` — when the detected dialect is `tanstack`, `vercel`, or `ptc`; strips TypeScript syntax via sucrase before `unwrap-iife` can parse it
 5. `strip-typescript` — generic TypeScript fallback: only when the dialect is `unknown` and acorn cannot parse the script; best-effort sucrase strip, then the dialect is re-detected (never runs after a dialect TypeScript pass already ran)
 6. `unwrap-iife`
-7. `rename-wrapper-params(N)` — pi runs the script as the body of `(async (tools, console) => { … })`, so a top-level lexical `let`/`const`/`class tools` (or `console`, including destructuring bindings) is a sandbox syntax error (QuickJS `invalid redefinition of parameter name`); renames the binding and every reference that resolves to it to the first `name_` chain unused in the script. Runs after `unwrap-iife` (an unwrapped IIFE body can introduce the collision) and before translation (the dialect rules must see the wrapper's real `tools` again). `var`/`function` declarations and nested-scope declarations shadow the parameter legally and are left alone
+7. `rename-wrapper-params(N)` — **legacy safety net** for pi < 1.8.0, which ran the script as the body of `(async (tools, console) => { … })`, so a top-level lexical `let`/`const`/`class tools` (or `console`, including destructuring bindings) was a sandbox syntax error (QuickJS `invalid redefinition of parameter name`). pi 1.8.0 fixed that (pi #11878); 1.9.0 runs `(async () => { … })` and defines the globals on `globalThis`, so a top-level `const tools` now just shadows the global and the pass is a no-op for it — nothing is renamed unless the script itself declares the name. When it does fire, it renames the binding and every reference that resolves to it to the first `name_` chain unused in the script (semantics preserved on either pi). Runs after `unwrap-iife` (an unwrapped IIFE body can introduce the collision) and before translation (the dialect rules must see the wrapper's real `tools` again). `var`/`function` declarations and nested-scope declarations shadow the parameter legally and are left alone
 8. `translate-statements` — one statement-based pass over every dialect construct, with a `<dialect>-dialect(N)` id per group that fired (`opencode`, `cloudflare`, `tanstack`, `vercel`, `ptc`, `codex`, `bare`, plus `pi-search-empty(N)` for the blank-`searchTools` rule)
 9. `await-async-calls(N)` — insert missing `await` on `tools.*`/lookup helpers
 10. `rewrite-tool-identifiers` — `tools["a-b"]` → `tools.a_b`; catalog-aware: with `options.tools` given, the written raw name resolves through `resolveToolPath` first, otherwise the naive `toCodemodeIdentifier` is used
@@ -145,6 +145,18 @@ Apply order and ownership: a single candidate list is collected, then the
 outermost non-overlapping replacements win (an inner `tools.a.b` inside
 `tools.a.b.c` is dropped), and replacements are spliced back to front. Every
 rule is idempotent by shape, so `compile(compile(x)) === compile(x)`.
+
+These rules are **shorthands for pi's own runtime resolution, not
+requirements** on current pi: since 1.9.0 the sandbox resolves
+`tools.mcp.docs.search` → `tools.mcp__docs__search`, raw names
+(`tools["web-search"]`) and a member that differs from exactly one member only
+in case and punctuation (`tools.Bash` for `tools.bash`) — the prelude's
+`guard`/`namespaceOf` in pi-codemode `runtime/prelude-source.ts`, whose
+`comparable` rule is the same lowercase-and-strip-punctuation the catalog's
+`normalizeToolKey` uses. Keep the rewrites (they cover older pi and the
+dialects that need an actual translation), but do not add a warning for a path
+pi can resolve itself: an unresolved `tools.a.b.c` already flattens to the same
+`a__b__c` spelling pi's namespace lookup would build, so both sides agree.
 
 ## OpenCode dialect (`@opencode-ai/codemode`, https://github.com/anomalyco/opencode/tree/dev/packages/codemode)
 The `tools.<ns>.<tool>` → `tools.<identifier>` mapping needs Pi's live catalog,

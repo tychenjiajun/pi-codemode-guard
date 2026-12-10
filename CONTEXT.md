@@ -17,13 +17,16 @@ The tool input is exactly `{ code: <raw JavaScript> }`. The JavaScript:
 
 - starts with an optional first line `// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}`;
 - calls tools as `await tools.<identifier>({ ...args })`;
-- uses `async`-only lookup helpers with `await`: `searchTools`, `describeTool`, `describeNamespace`;
+- uses `async`-only lookup helpers with `await`: `api`, `searchTools`, `describeTool`, `describeNamespace`;
 - uses `await` on every `models.*` method (`getModelsOfType`, `getAvailableOfType`, `getModelOfType`, `classify`, `generateImages`);
 - emits output with `text(value)`, `image(value)`, `console.log(...)`, or top-level `return value`;
 - treats `ALL_TOOLS` as `{ name, description }[]`, not `string[]`;
 - addresses tools by their codemode identifier: every character that is not
   valid in a JavaScript identifier becomes `_` (`mcp__dev-radius__search` →
-  `tools.mcp__dev_radius__search`).
+  `tools.mcp__dev_radius__search`). Since pi 1.9.0 the sandbox also resolves
+  namespaces (`tools.mcp.docs.search`), raw names (`tools["web-search"]`) and
+  case/punctuation variants (`tools.Bash`), so this is the canonical spelling
+  rather than the only one that works.
 
 Hello world:
 
@@ -54,7 +57,7 @@ text(`${a.length} + ${b.length} bytes`);
 | `const n: number = 1;` as a whole script (no dialect claimed it) | acorn cannot parse TypeScript | `strip-typescript` (generic fallback, then re-detect the dialect) |
 | `(async () => { … })();` | redundant wrapper; unawaited it may never run | `unwrap-iife` |
 | `const hits = searchTools("x");` | promise serialized as `{}` (pi issue #10555) | `await-async-calls` |
-| `const tools = await searchTools("x");` | pi runs the script as `(async (tools, console) => { … })`; a top-level lexical `tools`/`console` redeclares a wrapper parameter — sandbox `SyntaxError: invalid redefinition of parameter name` at parse time | `rename-wrapper-params` |
+| `const tools = await searchTools("x");` | pi < 1.8.0 ran the script as `(async (tools, console) => { … })`; a top-level lexical `tools`/`console` redeclared a wrapper parameter — sandbox `SyntaxError: invalid redefinition of parameter name` at parse time. pi ≥ 1.8.0 injects the globals and runs `(async () => { … })`, so the shadow is legal | `rename-wrapper-params` (a no-op safety net on pi ≥ 1.8.0)
 | `const r = tools.bash({ command: "ls" });` | unawaited promise, results never used | `await-async-calls` |
 | `tools["mcp__dev-radius__search"]({…})` | bracket access with the raw name, or a syntax error for `-` | `rewrite-tool-identifiers` (and `vercel-dialect` for Vercel source) |
 | `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}` | Codex's pragma, not Pi's | `normalize-options-line` (`max_output_tokens` kept, `yield_time_ms` dropped with a warning) |
@@ -307,7 +310,7 @@ tool_call event (index.ts)
     4 tanstack/vercel/ptc-typescript  (only when the dialect is tanstack, vercel, or ptc: strip TypeScript syntax)
     5 strip-typescript      (only when the dialect is unknown and acorn cannot parse: generic TS fallback, then re-detect)
     6 unwrap-iife
-    7 rename-wrapper-params  (a top-level lexical `const tools`/`console` redeclares a wrapper parameter of `(async (tools, console) => { … })` — a sandbox syntax error; renamed with its references)
+    7 rename-wrapper-params  (legacy safety net for pi < 1.8.0, where a top-level lexical `const tools`/`console` redeclared a parameter of `(async (tools, console) => { … })`; pi ≥ 1.8.0 runs `(async () => { … })` with the globals on `globalThis`, so a shadow is legal and nothing is renamed)
     8 translate-statements  (one statement-based pass: every dialect construct, by shape)
     9 await-async-calls
     10 rewrite-tool-identifiers   (catalog-aware: resolves the written raw name against `tools` first)

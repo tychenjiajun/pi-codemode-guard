@@ -144,7 +144,7 @@ Two hooks, installed automatically:
 | `ptc-typescript` | `let total: number = 0;` | `let total = 0;` |
 | `strip-typescript` | `const n: number = 1;` (no dialect claimed it) | `const n = 1;` |
 | `unwrap-iife` | `(async () => { … })();` | `…` |
-| `rename-wrapper-params` | `const tools = await searchTools("x");` | `const tools_ = await searchTools("x");` — pi runs the script as `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` is a sandbox syntax error |
+| `rename-wrapper-params` | `const tools = await searchTools("x");` | `const tools_ = await searchTools("x");` — pi < 1.8.0 ran the script as `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` was a sandbox syntax error; pi ≥ 1.8.0 runs `(async () => { … })` with the globals on `globalThis`, so the pass is now a no-op safety net |
 | `translate-statements` | one statement-based pass over every dialect construct | OpenCode/Cloudflare/TanStack/Vercel/PTC/Codex constructs translated independently |
 | `opencode-dialect` | `await tools.orders.lookup({…})` | `await tools.orders_lookup({…})` |
 | `cloudflare-dialect` | `await codemode.lookupOrder({…})` | `await tools.lookupOrder({…})` |
@@ -433,8 +433,10 @@ in SDK sessions that add `createCodemodeExtension()`.
 > **Startup warning on pi ≥ 1.1.0.** Registering a tool named `codemode` makes
 > pi leave out its replaceable built-in `codemode` extension and print
 > ``Extension … registers tool `codemode`, so built-in extension `codemode` was
-> not loaded``. The guard *is* that replacement — `codemode` still works — but to
-> silence the message, disable the built-in copy: add
+> not loaded`` — pi 1.9.0 continues that sentence with the advice to run
+> `pi config` and keep the built-in enabled, which does not apply here: the
+> guard *is* the replacement and `codemode` still works. To silence the message,
+> disable the built-in copy: add
 > `"extensions": ["-builtin:codemode"]` to `~/.pi/agent/settings.json` (or
 > uncheck `codemode` under **Built-in** in `pi config`). If the guard is later
 > removed, re-enable the built-in so `codemode` keeps working.
@@ -451,7 +453,23 @@ the canonical definition, so the tool keeps `parameters === codemodeSchema`,
 `reachesTools`, `prepareLoadout`, `defaultActive: false`, and all of its other
 original options — pi 1.2.0 relies on `reachesTools` (not on the old
 `isCodemodeTool` helper, removed in 1.2.0) to decide whether a replacement
-`codemode` can reach MCP tools.
+`codemode` can reach MCP tools. On pi 1.9.0 `reachesTools` is `getScriptReach`:
+the words of the compiled script, or `"all"` when it uses `api(`,
+`searchTools`, `describeTool`, `describeNamespace` or `ALL_TOOLS` — which the
+OpenCode/blank-query shims inject, so a translated search widens the reach to
+every MCP server (before 1.9 there was no reach, so this is new, not broken).
+
+**What pi 1.8 and 1.9 made redundant.** pi 1.8.0 stopped running scripts as
+`(async (tools, console) => { … })` and injects `tools`, `console`, … on
+`globalThis` instead (pi #11878), so `rename-wrapper-params` only matters for
+older pi and is a no-op otherwise. pi 1.9.0 also resolves tool names in the
+sandbox itself — `tools.mcp.docs.search` → `tools.mcp__docs__search`, raw names
+(`tools["web-search"]`), and a member that differs from exactly one member only
+in case and punctuation (`tools.Bash` for `tools.bash`) — so the guard's
+catalog-aware rewrites are shorthands for that same resolution, kept because
+they also cover older pi and the dialects that genuinely need translation
+(`external_*`, `codemode.*`, PTC/Vercel bracket access); they stay warning-free
+whenever the live catalog confirms the name.
 
 ## Built on pi
 

@@ -26,15 +26,17 @@ export const PI_SANDBOX_GLOBALS: readonly string[] = [
 ];
 
 /**
- * The parameters of Pi's wrapper function. Pi runs every script as the body of
- * `(async (tools, console) => { <script> })` (see pi's codemode-worker), so a
+ * The parameters of Pi's wrapper function on **pi < 1.8.0**, which ran every
+ * script as the body of `(async (tools, console) => { <script> })`. There a
  * *lexical* declaration of either name at the top level of the script —
- * `let`/`const`/`class`, including destructuring bindings — is a syntax error
- * in the sandbox (QuickJS: `invalid redefinition of parameter name`). `var`
- * and `function` declarations are var-scoped and legal (they redeclare the
- * parameter binding), and declarations in nested scopes shadow the parameter
- * without conflicting. Consumed by `passes/wrapper.ts`, which renames the
- * colliding binding.
+ * `let`/`const`/`class`, including destructuring bindings — was a syntax error
+ * in the sandbox (QuickJS: `invalid redefinition of parameter name`); `var`
+ * and `function` declarations were var-scoped and legal, and declarations in
+ * nested scopes shadowed the parameter without conflicting. pi 1.8.0 fixed
+ * that (pi #11878) and now runs `(async () => { <script> })` with the globals
+ * defined on `globalThis`, so a top-level lexical `tools` merely shadows the
+ * global. Consumed by `passes/wrapper.ts`, which renames the colliding binding
+ * and is therefore a no-op safety net on current pi.
  */
 export const PI_WRAPPER_PARAMS: readonly string[] = ["tools", "console"];
 
