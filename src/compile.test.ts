@@ -452,29 +452,26 @@ describe("JSON tool-call programs", () => {
     expect(twice.code).toBe(once.code);
   });
 
-  it("renames a top-level const tools that collides with pi's wrapper parameter", () => {
-    const result = compileCodemodeSource(
-      'const tools = await searchTools("wiki", { limit: 30 });\ntext(JSON.stringify(tools));',
-    );
-    expect(result.changed).toBe(true);
-    expect(result.passes).toEqual(["rename-wrapper-params(1)"]);
-    expect(result.code).toBe('const tools_ = await searchTools("wiki", { limit: 30 });\ntext(JSON.stringify(tools_));');
-    // Idempotent: the renamed script no longer collides.
-    const twice = compileCodemodeSource(result.code);
-    expect(twice.changed).toBe(false);
-    expect(twice.code).toBe(result.code);
+  it("leaves a top-level const tools alone (pi >= 1.8.0 runs (async () => { ... }))", () => {
+    // The script shadows the sandbox global instead of redeclaring a wrapper
+    // parameter, so it runs as written; every rewrite pass is scope-aware and
+    // leaves the script's own `tools` object alone.
+    const input = 'const tools = await searchTools("wiki", { limit: 30 });\ntext(JSON.stringify(tools));';
+    const result = compileCodemodeSource(input);
+    expect(result.changed).toBe(false);
+    expect(result.passes).toEqual([]);
+    expect(result.code).toBe(input);
   });
 
-  it("renames after unwrapping an IIFE that introduced the collision", () => {
+  it("does not rename a tools binding an unwrapped IIFE introduced", () => {
     const result = compileCodemodeSource("(async () => {\n  const tools = 1;\n  return tools;\n})();");
-    expect(result.passes).toEqual(["unwrap-iife", "rename-wrapper-params(1)"]);
-    expect(result.code).toBe("const tools_ = 1;\n  return tools_;");
+    expect(result.passes).toEqual(["unwrap-iife"]);
+    expect(result.code).toBe("const tools = 1;\n  return tools;");
   });
 
-  it("renames a colliding binding declared in a JSON program string step", () => {
+  it("leaves a tools binding inside a JSON program string step alone", () => {
     const result = compileCodemodeSource('["const tools = 1;", "text(String(tools))"]');
-    expect(result.passes).toContain("compile-json-program");
-    expect(result.passes).toContain("rename-wrapper-params(1)");
-    expect(result.code).toBe("const tools_ = 1;\ntext(String(tools_))");
+    expect(result.passes).toEqual(["compile-json-program"]);
+    expect(result.code).toBe("const tools = 1;\ntext(String(tools))");
   });
 });

@@ -80,12 +80,12 @@ describe("compileOpencodeDialect", () => {
   it("does not reroute a shadowed tools path in the full pipeline", () => {
     const code = LOCAL_TOOLS_SCRIPT;
     const result = compileCodemodeSource(code, { tools: ["orders.lookup"] });
-    expect(result.code).not.toContain("orders_lookup");
-    // The full pipeline renames the colliding top-level `const tools` — a
-    // lexical redeclaration of pi's wrapper parameter is a sandbox syntax
-    // error — and still leaves the script's own tool path untouched.
-    expect(result.code).toContain("tools_.orders.lookup(1)");
-    expect(result.passes).toContain("rename-wrapper-params(1)");
+    // A top-level `const tools` is legal on pi >= 1.8.0 (it shadows the sandbox
+    // global), so the script's own tool path is never flattened or renamed.
+    expect(result.changed).toBe(false);
+    expect(result.code).toBe(code);
+    expect(result.passes).toEqual([]);
+    expect(result.warnings).toEqual([]);
   });
 
   it("resolves a server.local path against an mcp__ catalog name", () => {

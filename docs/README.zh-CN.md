@@ -410,6 +410,21 @@ pi -e npm:pi-codemode-guard
 （而非 1.2.0 中已移除的旧 `isCodemodeTool` 辅助函数）判断替换的 `codemode`
 能否触达 MCP 工具。
 
+### pi 版本兼容
+
+编译流水线面向 **pi ≥ 1.8.0**（见 `peerDependencies`），并在 1.9.0 上验证。
+下表说明每个 pi 变化为何对应某个 pass 的存在或退役：
+
+| pi | codemode 沙箱 | 本扩展 |
+|---|---|---|
+| `< 1.2.0` | `// @options:` 行不在第一行时被静默忽略 | 不支持 |
+| `1.2.0 – 1.7.x` | `// @options:` 不在第一行会导致调用失败；脚本是 `(async (tools, console) => { … })` 的函数体，因此顶层词法 `tools`/`console` 会报 `SyntaxError` | 不支持 —— 重命名该绑定的 pass 已移除 |
+| `1.8.0` | 脚本是 `(async () => { … })` 的函数体，全局对象定义在 `globalThis` 上（pi #11878），顶层 `const tools` 只是遮蔽全局 | 支持；`normalize-options-line` 仍会把 pragma 移到第一行 |
+| `1.9.0` | 另外支持命名空间（`tools.mcp.docs.search` → `tools.mcp__docs__search`）、原始名（`tools["web-search"]`）、大小写/标点近似成员（`tools.Bash`）、`api()` 发现与 `getScriptReach` | 支持（已验证）；catalog 改写只是上述解析的简写，`api(...)` 会补 `await`，search/keys shim 会把 MCP 触达范围放宽为 “all” |
+
+在 pi ≥ 1.8.0 上脚本可以自己声明 `tools`/`console`；所有改写 pass 都是作用域感知的，
+不会展平、补 `await` 或改写脚本自己的对象。
+
 ## 基于 pi 构建
 
 本扩展就是一个普通的 [pi 扩展](https://pi.dev/docs/latest/extensions)：一个 TypeScript
@@ -427,7 +442,7 @@ pi -e npm:pi-codemode-guard
 |---|---|
 | 清单 | `"pi": { "extensions": ["./src/index.ts"], "image": "https://raw.githubusercontent.com/tychenjiajun/pi-codemode-guard/main/assets/preview.png" }` |
 | 展示廊资格 | 带 `pi-package` 关键字，`pi.image` 提供展示廊预览图 |
-| 宿主包 | `@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-tui` 以 `"*"` 范围声明在 `peerDependencies`，从不打包进产物 |
+| 宿主包 | `@earendil-works/pi-coding-agent` 与 `@earendil-works/pi-tui` 以 `">=1.8.0"` 范围声明在 `peerDependencies`，从不打包进产物 |
 | 运行时依赖 | `acorn`、`sucrase` 是真正的 `dependencies`，随包安装 |
 | 无需构建 | pi 通过 jiti 直接加载 TypeScript 入口，因此发布产物即源码 |
 | 生命周期 | 工厂只做注册 —— 不启动进程、socket、监听器或定时器，不带会话加载也安全；编译过程除一个有界的待处理调用表外不保留状态 |

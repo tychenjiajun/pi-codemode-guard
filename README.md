@@ -144,7 +144,6 @@ Two hooks, installed automatically:
 | `ptc-typescript` | `let total: number = 0;` | `let total = 0;` |
 | `strip-typescript` | `const n: number = 1;` (no dialect claimed it) | `const n = 1;` |
 | `unwrap-iife` | `(async () => { … })();` | `…` |
-| `rename-wrapper-params` | `const tools = await searchTools("x");` | `const tools_ = await searchTools("x");` — pi < 1.8.0 ran the script as `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` was a sandbox syntax error; pi ≥ 1.8.0 runs `(async () => { … })` with the globals on `globalThis`, so the pass is now a no-op safety net |
 | `translate-statements` | one statement-based pass over every dialect construct | OpenCode/Cloudflare/TanStack/Vercel/PTC/Codex constructs translated independently |
 | `opencode-dialect` | `await tools.orders.lookup({…})` | `await tools.orders_lookup({…})` |
 | `cloudflare-dialect` | `await codemode.lookupOrder({…})` | `await tools.lookupOrder({…})` |
@@ -160,8 +159,8 @@ Two hooks, installed automatically:
 Every pass is independent, idempotent, and best-effort. A script that does not
 parse is returned unchanged with a warning, so a guard bug can never block a
 tool call. A JSON tool-call program is compiler-generated JavaScript: it skips
-statement translation and runs only `rename-wrapper-params`,
-`await-async-calls` and `rewrite-tool-identifiers` on the result.
+statement translation and runs only `await-async-calls` and
+`rewrite-tool-identifiers` on the result.
 
 Translation is **statement-based**: a snippet may mix dialects, and each
 construct is repaired by its shape rather than by one dialect detected for the
@@ -459,17 +458,21 @@ the words of the compiled script, or `"all"` when it uses `api(`,
 OpenCode/blank-query shims inject, so a translated search widens the reach to
 every MCP server (before 1.9 there was no reach, so this is new, not broken).
 
-**What pi 1.8 and 1.9 made redundant.** pi 1.8.0 stopped running scripts as
-`(async (tools, console) => { … })` and injects `tools`, `console`, … on
-`globalThis` instead (pi #11878), so `rename-wrapper-params` only matters for
-older pi and is a no-op otherwise. pi 1.9.0 also resolves tool names in the
-sandbox itself — `tools.mcp.docs.search` → `tools.mcp__docs__search`, raw names
-(`tools["web-search"]`), and a member that differs from exactly one member only
-in case and punctuation (`tools.Bash` for `tools.bash`) — so the guard's
-catalog-aware rewrites are shorthands for that same resolution, kept because
-they also cover older pi and the dialects that genuinely need translation
-(`external_*`, `codemode.*`, PTC/Vercel bracket access); they stay warning-free
-whenever the live catalog confirms the name.
+### Pi version compatibility
+
+The pipeline targets **pi ≥ 1.8.0** (see `peerDependencies`) and is verified
+against 1.9.0. Each pi change below is why a pass exists or was retired:
+
+| pi | codemode sandbox | guard |
+|---|---|---|
+| `< 1.2.0` | a `// @options:` line anywhere but line 1 is silently ignored | not supported |
+| `1.2.0 – 1.7.x` | a misplaced `// @options:` fails the call; the script is the body of `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` is a `SyntaxError` | not supported — the wrapper-rename pass has been removed |
+| `1.8.0` | the script is the body of `(async () => { … })` with the globals on `globalThis` (pi #11878), so a top-level `const tools` merely shadows the global | supported; `normalize-options-line` still relocates the pragma |
+| `1.9.0` | plus namespaces (`tools.mcp.docs.search` → `tools.mcp__docs__search`), raw names (`tools["web-search"]`), case/punctuation members (`tools.Bash` for `tools.bash`), `api()` discovery, and `getScriptReach` | supported (verified); the catalog rewrites are shorthands for that resolution, `api(...)` is awaited, and the search/keys shims widen MCP reach to “all” |
+
+On pi ≥ 1.8.0 a script may declare its own `tools`/`console`; every rewrite
+pass is scope-aware, so the script's object is never flattened, awaited or
+bracket-rewritten.
 
 ## Built on pi
 
@@ -489,7 +492,7 @@ It follows the [package contract](https://pi.dev/docs/latest/packages) too:
 |---|---|
 | Manifest | `"pi": { "extensions": ["./src/index.ts"], "image": "https://raw.githubusercontent.com/tychenjiajun/pi-codemode-guard/main/assets/preview.png" }` |
 | Gallery eligibility | the `pi-package` keyword is present, and `pi.image` supplies the gallery preview |
-| Host packages | `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` are `peerDependencies` with a `"*"` range and are never bundled |
+| Host packages | `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` are `peerDependencies` with a `">=1.8.0"` range and are never bundled |
 | Runtime dependencies | `acorn` and `sucrase` are real `dependencies`, installed with the package |
 | No build step | pi loads the TypeScript entry through jiti, so the published tarball ships the source as-is |
 | Lifecycle | the factory only registers — it starts no processes, sockets, watchers or timers, so a session-less load is safe, and compilation keeps no state beyond a bounded pending-call map |
