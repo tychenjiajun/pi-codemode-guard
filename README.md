@@ -415,6 +415,9 @@ pi install ./pi-codemode-guard
 pi -e npm:pi-codemode-guard
 ```
 
+On pi older than 1.8.0, install the 0.1 line instead: see
+[Pi version compatibility](#pi-version-compatibility).
+
 `pi list` shows configured packages; `pi remove <source>` removes one and
 `pi update --extensions` reconciles installed packages; `pi config` enables or
 disables individual resources, including pi's built-ins. Personal installs are
@@ -460,19 +463,24 @@ every MCP server (before 1.9 there was no reach, so this is new, not broken).
 
 ### Pi version compatibility
 
-The pipeline targets **pi ≥ 1.8.0** (see `peerDependencies`) and is verified
-against 1.9.0. Each pi change below is why a pass exists or was retired:
+Pick the guard release that matches your pi. `0.2.x` requires pi ≥ 1.8.0; for
+older pi install the last `0.1.x`, which still carries the passes those versions
+need:
 
-| pi | codemode sandbox | guard |
+```bash
+pi install npm:pi-codemode-guard@0.1.14   # pi 1.2.0 – 1.7.x
+```
+
+| pi | install | what changes at this boundary |
 |---|---|---|
-| `< 1.2.0` | a `// @options:` line anywhere but line 1 is silently ignored | not supported |
-| `1.2.0 – 1.7.x` | a misplaced `// @options:` fails the call; the script is the body of `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` is a `SyntaxError` | not supported — the wrapper-rename pass has been removed |
-| `1.8.0` | the script is the body of `(async () => { … })` with the globals on `globalThis` (pi #11878), so a top-level `const tools` merely shadows the global | supported; `normalize-options-line` still relocates the pragma |
-| `1.9.0` | plus namespaces (`tools.mcp.docs.search` → `tools.mcp__docs__search`), raw names (`tools["web-search"]`), case/punctuation members (`tools.Bash` for `tools.bash`), `api()` discovery, and `getScriptReach` | supported (verified); the catalog rewrites are shorthands for that resolution, `api(...)` is awaited, and the search/keys shims widen MCP reach to “all” |
+| `≥ 1.8.0` (verified on 1.9.0) | `pi-codemode-guard@^0.2` (current) | 1.8.0 runs the script as `(async () => { … })` with the globals on `globalThis` (pi #11878), so a top-level `const tools` merely shadows the global and the 0.1 line's wrapper rename is gone. 1.9.0 adds namespaces (`tools.mcp.docs.search` → `tools.mcp__docs__search`), raw names (`tools["web-search"]`), case/punctuation members (`tools.Bash` for `tools.bash`), `api()` discovery, and `getScriptReach` — the catalog rewrites become shorthands, `api(...)` is awaited, and the search/keys shims widen MCP reach to “all” |
+| `1.2.0 – 1.7.x` | `pi-codemode-guard@0.1.14` (last 0.1.x, every fix included) | the script is the body of `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` is a `SyntaxError` — 0.1.14 still renames it (`rename-wrapper-params`), and it relocates a misplaced `// @options:`, which this pi range rejects |
+| `< 1.2.0` | — | a misplaced `// @options:` is only silently ignored, but no release is verified that far back; upgrade pi first |
 
-On pi ≥ 1.8.0 a script may declare its own `tools`/`console`; every rewrite
-pass is scope-aware, so the script's object is never flattened, awaited or
-bracket-rewritten.
+The 0.1 line also runs on pi ≥ 1.8.0 (the rename is harmless there) — 0.1.14
+itself was validated against 1.9.0 — but 0.2 is the supported line. There, a
+script may declare its own `tools`/`console`; every rewrite pass is scope-aware,
+so the script's object is never flattened, awaited or bracket-rewritten.
 
 ## Built on pi
 

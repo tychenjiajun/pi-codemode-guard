@@ -326,7 +326,9 @@ top-level `const tools` is legal and shadows the global instead of redeclaring a
 wrapper parameter. Every rewrite pass is scope-aware, so such a script's own
 `tools` object is left alone. pi 1.9.0 additionally resolves tool names in the
 sandbox itself (namespaces, raw names, case/punctuation members), so the catalog
-rewrites are shorthands rather than requirements.
+rewrites are shorthands rather than requirements. Guard `0.1.14` is the last
+release supporting pi 1.2.0–1.7.x; the README compatibility table is the
+user-facing version of this mapping.
 
 Statement translation (`dialect/translate.ts`) replaced the old single-dialect
 branch. Modules live under `src/` (`core/` infrastructure, `passes/` compile

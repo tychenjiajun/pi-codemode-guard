@@ -412,18 +412,22 @@ pi -e npm:pi-codemode-guard
 
 ### pi 版本兼容
 
-编译流水线面向 **pi ≥ 1.8.0**（见 `peerDependencies`），并在 1.9.0 上验证。
-下表说明每个 pi 变化为何对应某个 pass 的存在或退役：
+按你的 pi 版本选择本扩展的版本。`0.2.x` 要求 pi ≥ 1.8.0；更老的 pi 请安装最后一个
+`0.1.x`，它仍带有那些版本需要的 pass：
 
-| pi | codemode 沙箱 | 本扩展 |
+```bash
+pi install npm:pi-codemode-guard@0.1.14   # pi 1.2.0 – 1.7.x
+```
+
+| pi | 安装 | 该边界发生了什么 |
 |---|---|---|
-| `< 1.2.0` | `// @options:` 行不在第一行时被静默忽略 | 不支持 |
-| `1.2.0 – 1.7.x` | `// @options:` 不在第一行会导致调用失败；脚本是 `(async (tools, console) => { … })` 的函数体，因此顶层词法 `tools`/`console` 会报 `SyntaxError` | 不支持 —— 重命名该绑定的 pass 已移除 |
-| `1.8.0` | 脚本是 `(async () => { … })` 的函数体，全局对象定义在 `globalThis` 上（pi #11878），顶层 `const tools` 只是遮蔽全局 | 支持；`normalize-options-line` 仍会把 pragma 移到第一行 |
-| `1.9.0` | 另外支持命名空间（`tools.mcp.docs.search` → `tools.mcp__docs__search`）、原始名（`tools["web-search"]`）、大小写/标点近似成员（`tools.Bash`）、`api()` 发现与 `getScriptReach` | 支持（已验证）；catalog 改写只是上述解析的简写，`api(...)` 会补 `await`，search/keys shim 会把 MCP 触达范围放宽为 “all” |
+| `≥ 1.8.0`（已在 1.9.0 验证） | `pi-codemode-guard@^0.2`（当前） | 1.8.0 起脚本是 `(async () => { … })` 的函数体，全局对象定义在 `globalThis` 上（pi #11878），顶层 `const tools` 只是遮蔽全局，0.1 里的重命名 pass 因此移除。1.9.0 另外支持命名空间（`tools.mcp.docs.search` → `tools.mcp__docs__search`）、原始名（`tools["web-search"]`）、大小写/标点近似成员（`tools.Bash`）、`api()` 发现与 `getScriptReach` —— catalog 改写成为简写，`api(...)` 会补 `await`，search/keys shim 会把 MCP 触达范围放宽为 “all” |
+| `1.2.0 – 1.7.x` | `pi-codemode-guard@0.1.14`（最后一个 0.1.x，已包含该系列全部修复） | 脚本是 `(async (tools, console) => { … })` 的函数体，顶层词法 `tools`/`console` 会报 `SyntaxError` —— 0.1.14 仍会重命名该绑定（`rename-wrapper-params`），也会把放错位置的 `// @options:` 移到第一行（该版本段会因此直接报错） |
+| `< 1.2.0` | — | 放错位置的 `// @options:` 只是被静默忽略，但没有发布版本验证到那么早；建议先升级 pi |
 
-在 pi ≥ 1.8.0 上脚本可以自己声明 `tools`/`console`；所有改写 pass 都是作用域感知的，
-不会展平、补 `await` 或改写脚本自己的对象。
+0.1 系列也能在 pi ≥ 1.8.0 上运行（那里的重命名无害，0.1.14 本身就已在 1.9.0 上验证过），
+但 0.2 才是受支持的产品线。在 pi ≥ 1.8.0 上脚本可以自己声明 `tools`/`console`；所有改写
+pass 都是作用域感知的，不会展平、补 `await` 或改写脚本自己的对象。
 
 ## 基于 pi 构建
 

@@ -102,7 +102,9 @@ targets **pi ≥ 1.8.0**, which runs a script as `(async () => { … })` with th
 sandbox globals on `globalThis` (pi #11878): a top-level `const tools` is legal
 there and merely shadows the global, so the former `rename-wrapper-params` pass
 is gone. Every rewrite pass is scope-aware (`collectBoundNames`), so a script's
-own `tools` object is never flattened, awaited or bracket-rewritten:
+own `tools` object is never flattened, awaited or bracket-rewritten. `0.1.14` is
+the last release that still supports pi 1.2.0–1.7.x — keep the README
+compatibility table in sync when a release changes the peer floor:
 
 1. `strip-code-fence`
 2. `normalize-options-line`
