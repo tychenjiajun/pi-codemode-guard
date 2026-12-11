@@ -27,7 +27,7 @@ export const LOCAL_EMPTY_TOOLS_KEYS_SCRIPT = "const tools = {};\nconst names = O
 // ---------------------------------------------------------------------------
 //
 // A few tests must run against Pi's *real* QuickJS sandbox rather than a mock:
-// the global vocabulary (`core/pi-globals.test.ts`) and the compile-error
+// the global vocabulary (`core/pi-globals.test.ts`) and the script-failure
 // positions the diagnostics excerpt maps (`diagnostics.live.test.ts`). Both go
 // through `executeCodemode`, the same executor the codemode tool uses. The deep
 // import bypasses Pi's package `exports` map (only `.` is exported) by locating

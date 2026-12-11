@@ -20,6 +20,21 @@ function compileError(message: string, line: number, column: number): string {
   ].join("\n");
 }
 
+/** The same failure, but thrown by the script once it was running. */
+function runtimeError(message: string, line: number, column: number): string {
+  return [
+    "Script failed",
+    "Wall time 0.2 seconds",
+    "Output:",
+    "Script error:",
+    message,
+    `    at <anonymous> (codemode.js:${line}:${column})`,
+    "",
+    "Tool calls made before the failure (they are not undone): read (ok)",
+    "",
+  ].join("\n");
+}
+
 /** Rows of an excerpt: header, context/caret rows in order. */
 function rows(text: string): string[] {
   return text.split("\n");
@@ -100,6 +115,15 @@ describe("scriptFailureExcerpt", () => {
     expect(excerpt?.text).not.toContain("hint:");
   });
 
+  it("does not hint on a runtime failure of a template-literal line", () => {
+    // The hint explains a parse failure (a shell command interpolated by `${`);
+    // a runtime throw on a line that merely uses a template is not a quoting bug.
+    const code = "const t = `echo ${n}`;\nthrow Error(`missing ${t}`);\n";
+    const excerpt = scriptFailureExcerpt(code, runtimeError("Error: missing", 2, 7));
+    expect(excerpt?.line).toBe(2);
+    expect(excerpt?.text).not.toContain("hint:");
+  });
+
   it("labels the position as the compiled script when the guard rewrote it", () => {
     const code = "const y = (2;";
     const excerpt = scriptFailureExcerpt(code, compileError("Unexpected token ';'", 1, 28), {
@@ -154,20 +178,49 @@ describe("scriptFailureExcerpt", () => {
     expect(scriptFailureExcerpt("const x = 1;\nconst y = (2;\n", annotated)).toBeUndefined();
   });
 
-  it("ignores runtime errors", () => {
-    // A runtime frame is `<anonymous> (codemode.js:1:15)`; the issue only asks
-    // for compile-error excerpts.
-    const runtime = "ReferenceError: value is not defined\n    at <anonymous> (codemode.js:1:15)\n";
-    expect(scriptFailureExcerpt("value;", runtime)).toBeUndefined();
+  it("quotes a runtime failure at its innermost codemode.js frame", () => {
+    // A ReferenceError/TypeError gives only `at <anonymous> (codemode.js:L:C)`;
+    // the model still cannot find column 65 of a 78-line script without this.
+    const code = "const value = 1;\nconst other = value.missing();\n";
+    const excerpt = scriptFailureExcerpt(code, runtimeError("TypeError: not a function", 2, 27));
 
-    // Even a SyntaxError thrown *by* the script is a runtime error, not a
-    // compile error: its frame has `<anonymous>` too.
-    const thrown = [
-      "SyntaxError: JSON Parse error",
-      "    at <anonymous> (codemode.js:1:15)",
-      "    at <anonymous> (codemode.js:1:25)",
+    expect(excerpt?.line).toBe(2);
+    expect(excerpt?.column).toBe(27);
+    expect(rows(excerpt!.text)).toEqual([
+      "at line 2, column 27:",
+      "  1 | const value = 1;",
+      "> 2 | const other = value.missing();",
+      `${" ".repeat(6 + 26)}^`,
+    ]);
+  });
+
+  it("quotes the outer call site of a nested eval failure", () => {
+    // f40 from a real session: an inner eval fails at compile time, and the
+    // outer script's frame is the call that ran it. The outer line is the one
+    // the excerpt can quote.
+    const code = "const a = 1;\nstore('patch', `oops`);\n";
+    const text = [
+      "Script failed",
+      "Output:",
+      "Script error:",
+      "SyntaxError: unexpected end of string",
+      "    at <input>:3:23",
+      "    at <anonymous> (codemode.js:2:7)",
+      "",
     ].join("\n");
-    expect(scriptFailureExcerpt("JSON.parse('{');", thrown)).toBeUndefined();
+    const excerpt = scriptFailureExcerpt(code, text);
+    expect(excerpt?.line).toBe(2);
+  });
+
+  it("still ignores a stack whose frames are not the evaluated script", () => {
+    // A nested eval (an MCP browser tab, `execute.js`) or a tool result that
+    // merely mentions an error: no `codemode.js` frame, so nothing to quote.
+    const nested = [
+      "Script completed",
+      "Output:",
+      'ReferenceError: tools is not defined\n    at <anonymous> (execute.js:1:278)',
+    ].join("\n");
+    expect(scriptFailureExcerpt("tools.x();", nested)).toBeUndefined();
   });
 
   it("ignores results that are not codemode compile errors", () => {

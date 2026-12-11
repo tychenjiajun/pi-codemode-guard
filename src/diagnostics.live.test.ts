@@ -1,15 +1,16 @@
 // ---------------------------------------------------------------------------
-// Compile-error excerpts vs the live QuickJS sandbox
+// Script-failure excerpts vs the live QuickJS sandbox
 // ---------------------------------------------------------------------------
 //
 // `diagnostics.ts` hard-codes three facts about pi's sandbox: the async wrapper
 // prefix `(async () => {` that shares line 1, that reported columns are 1-based
 // UTF-8 byte offsets, and that a compile error's frame is `codemode.js:L:C`
-// while a runtime error's is `<anonymous> (codemode.js:L:C)`. This test runs the
-// real `executeCodemode` (the same executor the codemode tool uses), feeds the
-// result to `scriptFailureExcerpt`, and checks that the caret lands on the
-// character QuickJS complained about — so a pi change that moves the prefix or
-// the column unit fails here instead of silently mis-pointing every excerpt.
+// while a runtime failure's innermost frame is `<anonymous> (codemode.js:L:C)`.
+// This test runs the real `executeCodemode` (the same executor the codemode tool
+// uses), feeds the result to `scriptFailureExcerpt`, and checks that the caret
+// lands on the character QuickJS complained about — so a pi change that moves
+// the prefix or the column unit fails here instead of silently mis-pointing
+// every excerpt.
 
 import { describe, expect, it } from "vitest";
 
@@ -106,13 +107,37 @@ describe("scriptFailureExcerpt against the live sandbox", () => {
   );
 
   it(
-    "leaves runtime errors alone",
+    "quotes a runtime failure's line and column",
     async () => {
-      const code = "missingValue;";
+      // A ReferenceError is thrown while running, so its frame is
+      // `<anonymous> (codemode.js:L:C)` — same mapping, same line.
+      const code = "const x = 1;\nmissingValue;\n";
       const result = await executeInSandbox(code);
       expect(result.isError).toBe(true);
       expect(result.text).toContain("ReferenceError");
-      expect(scriptFailureExcerpt(code, result.text)).toBeUndefined();
+
+      const excerpt = scriptFailureExcerpt(code, result.text);
+      expect(excerpt, result.text).toBeDefined();
+      expect(excerpt?.line).toBe(2);
+      expect(excerpt?.column).toBe(code.split("\n")[1]!.indexOf("missingValue") + 1);
+      expect(excerpt?.text).toContain("> 2 | missingValue;");
+    },
+    60_000,
+  );
+
+  it(
+    "still quotes the outer line for a nested eval failure",
+    async () => {
+      // `store`'s value is a string, so this is not an eval; the point is that a
+      // failure reported deep in a stack still maps to the outermost script
+      // line that QuickJS names (`at <input>` frames are not ours).
+      const code = "const a = 1;\nJSON.parse('{');\n";
+      const result = await executeInSandbox(code);
+      expect(result.isError).toBe(true);
+
+      const excerpt = scriptFailureExcerpt(code, result.text);
+      expect(excerpt, result.text).toBeDefined();
+      expect(excerpt?.line).toBe(2);
     },
     60_000,
   );

@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Compile-failure source excerpts
+// Script-failure source excerpts
 // ---------------------------------------------------------------------------
 //
 // pi evaluates the script as
@@ -15,27 +15,33 @@
 // `scriptFailureExcerpt` turns that message into the offending line with a
 // caret. It is a pure string function, not a compile pass: the positions refer
 // to the code pi actually ran, so it belongs to the `tool_result` hook (where
-// `event.input.code` still holds that source), never to `compile.ts`.
-//
+// `event.input.code` still holds that source), never to `compile.ts`.//
 // Facts the mapping relies on, each verified against the live sandbox:
 //
 //   * the wrapper prefix shares line 1, so reported line numbers already match
 //     the script — only a line-1 column needs `WRAPPER_PREFIX` subtracted;
 //   * columns are 1-based UTF-8 *byte* offsets into the line, not characters;
-//   * the error text carries one `at codemode.js:L:C` frame for a compile
-//     error, so a runtime `ReferenceError` (whose frame is `<anonymous>` and
-//     whose excerpt the issue does not ask for) is left alone.
+//   * the error text carries exactly one `at codemode.js:L:C` frame for a
+//     compile error (bare), and an `at <anonymous> (codemode.js:L:C)` frame for
+//     the innermost frame of a runtime failure. Both point into the script, so
+//     both are expanded: a 78-line script that throws at `codemode.js:78:65`
+//     leaves a model with nothing to search for.
 
 /** Shared with line 1 by `evalCode`; reported line-1 columns count it. */
 const WRAPPER_PREFIX = "(async () => {";
 
 /**
  * A QuickJS compile error: `SyntaxError: …` with a bare `at codemode.js:L:C`
- * frame. A *runtime* error — including a `SyntaxError` thrown by the script
- * itself — has an `<anonymous>` frame (or a call stack above it) and does not
- * match, so only the pre-execution failure is expanded.
+ * frame. A `SyntaxError` thrown *by* the script is a runtime failure and has
+ * the `<anonymous>` frame below instead.
  */
-const SYNTAX_ERROR_FRAME = /^SyntaxError: [^\n]*\r?\n[ \t]*at codemode\.js:(\d+):(\d+)[ \t]*$/m;
+const COMPILE_ERROR_FRAME = /^SyntaxError: [^\n]*\r?\n[ \t]*at codemode\.js:(\d+):(\d+)[ \t]*$/m;
+
+/**
+ * A runtime failure: the failing expression, or the tool call that rejected.
+ * QuickJS prints it as the innermost frame of the stack the script threw.
+ */
+const RUNTIME_ERROR_FRAME = /^[ \t]*at <anonymous> \(codemode\.js:(\d+):(\d+)\)[ \t]*$/m;
 
 /**
  * The result already carries an excerpt: a caret row under a quoted line (pi's
@@ -69,11 +75,11 @@ export interface ScriptFailureExcerptOptions {
 
 /**
  * Render the failing line of `code` (the source pi evaluated) as an excerpt
- * with a caret, from the `SyntaxError` in `resultText` (the tool result's text
- * content). Returns `undefined` when the result is not a compile error, or when
- * it already carries an excerpt (pi fixed this upstream in #12510, or another
- * extension did). A failure reported past the last line quotes the tail, with no
- * `column`.
+ * with a caret, from the `codemode.js` frame in `resultText` (the tool result's
+ * text content) — a compile error or a runtime failure. Returns `undefined`
+ * when the result reports no position in the script, or when it already carries
+ * an excerpt (pi fixed this upstream in #12510, or another extension did). A
+ * failure reported past the last line quotes the tail, with no `column`.
  */
 export function scriptFailureExcerpt(
   code: string,
@@ -81,7 +87,11 @@ export function scriptFailureExcerpt(
   options: ScriptFailureExcerptOptions = {},
 ): ScriptFailureExcerpt | undefined {
   if (ALREADY_ANNOTATED.test(resultText)) return undefined;
-  const frame = SYNTAX_ERROR_FRAME.exec(resultText);
+  // A compile error names the position in a bare frame; a runtime failure names
+  // it inside `<anonymous>`. Same mapping, so only the source of the frame is
+  // remembered (the shell-in-template hint below explains a *parse* failure).
+  const compileFrame = COMPILE_ERROR_FRAME.exec(resultText);
+  const frame = compileFrame ?? RUNTIME_ERROR_FRAME.exec(resultText);
   if (!frame) return undefined;
 
   const lineNumber = Number(frame[1]);
@@ -129,7 +139,9 @@ export function scriptFailureExcerpt(
     : `at line ${lineNumber}, column ${column}:`;
   // The upstream failure mode this issue reports: shell code in a template
   // literal, where `${...}` interpolates and an inner backtick ends the string.
-  if (rawLine.includes("`") && rawLine.includes("${")) {
+  // Only a *compile* failure is explained by it — a runtime error on a line that
+  // merely uses a template literal is not a quoting problem.
+  if (compileFrame !== null && rawLine.includes("`") && rawLine.includes("${")) {
     rows.push(
       "hint: a JavaScript template literal interpolates ${...}; use a quoted string or escape the $ in shell code",
     );
