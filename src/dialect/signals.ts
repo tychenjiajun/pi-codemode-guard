@@ -235,6 +235,16 @@ export const UNSUPPORTED_GLOBALS: readonly UnsupportedGlobal[] = [
     message: "`navigator` is unavailable: Pi's QuickJS sandbox has no browser environment (no `navigator`)",
   },
   {
+    name: "page",
+    dialect: "runtime",
+    message: "`page` is unavailable: Pi's QuickJS sandbox has no browser; drive automation through a browser MCP tool instead",
+  },
+  {
+    name: "context",
+    dialect: "runtime",
+    message: "`context` is unavailable: Pi's QuickJS sandbox has no Playwright browser context; drive automation through a browser MCP tool instead",
+  },
+  {
     name: "ToolCallError",
     dialect: "ptc",
     distinctive: true,

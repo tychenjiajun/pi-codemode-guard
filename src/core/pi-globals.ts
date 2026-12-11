@@ -107,4 +107,7 @@ export const PI_SANDBOX_HOST_GLOBALS: readonly string[] = [
   "Atomics", "WebAssembly",
   "AbortController", "Blob", "Headers", "Request", "Response", "FormData",
   "localStorage", "window", "document", "navigator",
+  // Playwright/Puppeteer fixtures a model reaches for when it means browser
+  // automation (a real session failed on `context.newPage()`).
+  "page", "context",
 ];
