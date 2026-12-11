@@ -357,6 +357,51 @@ describe("compileCodemodeSource", () => {
     expect(result.warnings.some((warning) => warning.includes("$codemode.describe"))).toBe(true);
   });
 
+  it("repairs a heredoc written inside a quoted literal", () => {
+    // Real session shape: a `node` heredoc in a `"` literal with raw newlines,
+    // which cannot parse at all, so every later pass would be skipped.
+    const input = [
+      'const r = tools.bash({command:"node --input-type=module <<\'JS\'',
+      "import fs from 'node:fs';",
+      'JS",timeout:30});',
+      "text(r.output);",
+    ].join("\n");
+
+    const once = compileCodemodeSource(input);
+    expect(once.passes).toContain("repair-multiline-string(1)");
+    expect(once.parsed).toBe(true);
+    // The pipeline carries on after the repair: the missing await is added and
+    // the quoting warning explains the change.
+    expect(once.passes).toContain("await-async-calls(1)");
+    expect(once.code).toContain("command:`node --input-type=module <<'JS'\nimport fs from 'node:fs';\nJS`");
+    expect(once.code).toContain("await tools.bash(");
+    expect(once.warnings.some((warning) => warning.startsWith("repaired a multi-line string literal"))).toBe(true);
+
+    const twice = compileCodemodeSource(once.code);
+    expect(twice.changed).toBe(false);
+    expect(twice.code).toBe(once.code);
+    expect(twice.passes).not.toContain("repair-multiline-string(1)");
+  });
+
+  it("does not claim the vercel dialect for a repaired heredoc script", () => {
+    // The TypeScript guess was made only because acorn could not parse the
+    // script, so its strip-failure warning describes a language that is not
+    // there; the repair drops it and the dialect is re-detected.
+    const input = ["const r = await tools.bash({command:\"node -e 1", '2"});'].join("\n");
+    const result = compileCodemodeSource(input);
+
+    expect(result.dialect).not.toBe("vercel");
+    expect(result.warnings.some((warning) => warning.includes("could not strip TypeScript syntax"))).toBe(false);
+  });
+
+  it("leaves a still-unparseable script untouched", () => {
+    const input = 'const r = await tools.bash({command:\'ls "$G" | rg -e \'^mod\' -e \'^v\';\',timeout:4});';
+    const result = compileCodemodeSource(input);
+    expect(result.code).toBe(input);
+    expect(result.parsed).toBe(false);
+    expect(result.passes).not.toContain("repair-multiline-string(1)");
+  });
+
   it("strips generic TypeScript when no dialect claims the script", () => {
     const once = compileCodemodeSource("const x: number = 1;\nreturn x;");
     expect(once.changed).toBe(true);

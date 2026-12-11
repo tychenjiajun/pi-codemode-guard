@@ -36,6 +36,36 @@ export function parseScript(code: string): AstNode | undefined {
   return undefined;
 }
 
+export interface ParseFailure {
+  /** acorn's message, e.g. `Unterminated string constant (1:38)`. */
+  readonly message: string;
+  /** Absolute index into the source that acorn pointed at, when it did. */
+  readonly pos: number | undefined;
+}
+
+/**
+ * acorn's first rejection of `code`, for a pass that repairs a specific parse
+ * error (`repair-multiline-string`). `undefined` when the script parses — the
+ * same verdict `parseScript` gives, so the two can never disagree.
+ */
+export function parseError(code: string): ParseFailure | undefined {
+  let first: ParseFailure | undefined;
+  for (const sourceType of ["script", "module"] as const) {
+    try {
+      parse(code, { ...BASE_OPTIONS, sourceType });
+      return undefined;
+    } catch (error) {
+      if (first !== undefined) continue;
+      const failure = error as { message?: unknown; pos?: unknown };
+      first = {
+        message: typeof failure.message === "string" ? failure.message : "",
+        pos: typeof failure.pos === "number" ? failure.pos : undefined,
+      };
+    }
+  }
+  return first;
+}
+
 /** Child AST nodes of `node`, in source order. */
 export function childNodes(node: AstNode): AstNode[] {
   const children: AstNode[] = [];

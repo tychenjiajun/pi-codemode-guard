@@ -22,15 +22,17 @@
 //   4. <dialect>-typescript      — strip TypeScript syntax (TanStack / Vercel /
 //                                  PTC code mode); `strip-typescript` is the
 //                                  generic fallback when no dialect claimed it
-//   5. unwrap-iife               — drop a redundant async IIFE wrapper
-//   6. translate-statements      — one statement-based pass over every dialect
+//   5. repair-multiline-string   — rescue a script that cannot parse because a
+//                                  quoted literal holds a raw newline
+//   6. unwrap-iife               — drop a redundant async IIFE wrapper
+//   7. translate-statements      — one statement-based pass over every dialect
 //                                  construct (OpenCode, Cloudflare, TanStack,
 //                                  Vercel, PTC, Codex) plus bare tool calls
-//   7. await-async-calls         — add the `await` models forget (pi #10555)
-//   8. rewrite-tool-identifiers  — `tools["a-b"]` -> `tools.a_b`
+//   8. await-async-calls         — add the `await` models forget (pi #10555)
+//   9. rewrite-tool-identifiers  — `tools["a-b"]` -> `tools.a_b`
 //
-// A JSON program (pass 3) is compiler-generated JavaScript: it skips passes 4–6
-// and runs only 7–8 on the result, so raw-JavaScript string steps still get
+// A JSON program (pass 3) is compiler-generated JavaScript: it skips passes 4–7
+// and runs only 8–9 on the result, so raw-JavaScript string steps still get
 // awaited and rewritten.
 //
 // A pass that would need a parse is skipped when the script does not parse, so
@@ -43,6 +45,7 @@ import { unwrapIIFE } from "./passes/iife.ts";
 import { splitOptionsLine } from "./passes/options.ts";
 import { looksLikeToolProgram, programToJs } from "./passes/program.ts";
 import { parseScript } from "./core/parse.ts";
+import { repairMultilineStrings } from "./passes/repair-multiline-string.ts";
 import { rewriteToolIdentifiers } from "./passes/rewrite.ts";
 import { translateCodemode, type TranslateGroup } from "./dialect/translate.ts";
 import { stripTypeScriptSyntax } from "./passes/typescript.ts";
@@ -196,6 +199,31 @@ export function compileCodemodeSource(input: string, options: CompileOptions = {
         body = stripped.code;
         passes.push("strip-typescript");
         // The stripped JavaScript may now show dialect signals the TS syntax hid.
+        dialect = detectCodemodeDialect(body, {
+          hadOptionsLine: optionsLine.directive === "options",
+          hadExecLine: optionsLine.directive === "exec",
+        }).dialect;
+      }
+    }
+
+    // A script that still does not parse cannot execute: pi reports a bare
+    // `SyntaxError` and every pass below is skipped. The dominant cause in real
+    // sessions is a shell/node snippet in a quoted string with raw newlines, so
+    // repair that quoting before giving up on the script.
+    if (parseScript(body) === undefined) {
+      const repaired = repairMultilineStrings(body);
+      if (repaired.changed) {
+        body = repaired.code;
+        passes.push(`repair-multiline-string(${repaired.repaired})`);
+        // The repair proves the source was plain JavaScript, not the TypeScript
+        // the dialect guess assumed, so its strip failure described a position
+        // (and a language) that does not exist: drop that warning.
+        for (let index = warnings.length - 1; index >= 0; index -= 1) {
+          if (warnings[index]?.startsWith("could not strip TypeScript syntax")) warnings.splice(index, 1);
+        }
+        warnings.push(...repaired.warnings);
+        // Now that it parses, the dialect signals TypeScript syntax hid are
+        // visible again (the same re-detection `strip-typescript` does).
         dialect = detectCodemodeDialect(body, {
           hadOptionsLine: optionsLine.directive === "options",
           hadExecLine: optionsLine.directive === "exec",
