@@ -25,18 +25,20 @@ src/
   index.ts            pi extension entry (tool proxy + tool_call/tool_result hooks)
   arguments.ts        prepareArguments normalization
   compile.ts          the pipeline
+  diagnostics.ts      compile-error source excerpt (a tool_result concern, not a pass)
   contract.ts         details.piCodemodeGuard interop contract
   ui.ts               compile receipt + transient footer status
-  test-support.ts     shared test fixtures
+  test-support.ts     shared test fixtures + the live-sandbox probe helper
   core/               pure infrastructure shared by every pass
   passes/             the string -> string compile passes
   dialect/            dialect detection + statement translation
 ```
 
 Root files:
-- `index.ts` — Extension entry. Runs `createCodemodeExtension()` through a `pi` proxy that adds `prepareArguments` to the codemode tool; compiles validated `code` in the `tool_call` handler; stamps `details.piCodemodeGuard` in `tool_result`
+- `index.ts` — Extension entry. Runs `createCodemodeExtension()` through a `pi` proxy that adds `prepareArguments` to the codemode tool; compiles validated `code` in the `tool_call` handler; stamps `details.piCodemodeGuard` and appends a compile-error excerpt in `tool_result`
 - `arguments.ts` — Pre-validation argument normalization (`prepareArguments` shim): raw string, alias fields, nested source, JSON programs
 - `compile.ts` — The compiler pipeline (fences → options → JSON program → dialect TypeScript → generic strip-typescript → IIFE → statement translation → await → identifiers) and the public `CompileOptions`/`CompileResult`
+- `diagnostics.ts` — `scriptFailureExcerpt(code, resultText, { rewritten })`: turns pi's bare `SyntaxError: … / at codemode.js:L:C` into the failing line with a caret (pi #12510). Pure string → string, but a **result** concern: positions refer to the code pi ran, so it runs in `tool_result`, never in `compile.ts`
 - `contract.ts` — Versioned `details.piCodemodeGuard` interop contract
 - `ui.ts` — Compile receipt + transient footer status
 
@@ -47,7 +49,7 @@ Root files:
 - `cloudflare-names.ts` — Cloudflare's `sanitizeToolName` rules and `resolveCloudflarePath` (a `resolveToolPath` built with Cloudflare's spelling as the alternate identifier)
 - `replacements.ts` — Shared source-range replacement selection (`selectReplacements`) and splicing (`applyReplacements`)
 - `identifiers.ts` — pi's `toCodemodeIdentifier` rule
-- `pi-globals.ts` — the single home for the sandbox environment vocabulary: `PI_LOOKUP_HELPERS` (the promise-returning helpers — the await pass's `ASYNC_GLOBALS` and a detector signal), `PI_SANDBOX_GLOBALS` (every non-tool identifier pi injects — pi runs a script as `(async () => { … })` with these defined on `globalThis`, so a script may shadow one with its own binding), `PI_SANDBOX_BUILTINS` and `JS_GLOBALS` (QuickJS builtins and ambient language globals verified present in the sandbox, so the translator never mistakes one for a provider namespace or a bare tool), and `PI_SANDBOX_HOST_GLOBALS` (the host/environment globals, each classified present-in-the-sandbox XOR absent-with-an-`UNSUPPORTED_GLOBALS`-row — never both, never neither — an invariant locked by table-driven tests in `dialect/signals.test.ts`, so the vocabulary cannot drift from the real sandbox). `JS_GLOBALS`/`PI_SANDBOX_BUILTINS`/`PI_SANDBOX_GLOBALS` are additionally reconciled against a **live sandbox probe** by `core/pi-globals.test.ts` (it runs `Object.getOwnPropertyNames(globalThis)` inside Pi's real QuickJS sandbox via `executeCodemode` and fails in both directions: an unclassified sandbox global, or a table entry the sandbox lacks)
+- `pi-globals.ts` — the single home for the sandbox environment vocabulary: `PI_LOOKUP_HELPERS` (the promise-returning helpers — the await pass's `ASYNC_GLOBALS` and a detector signal), `PI_SANDBOX_GLOBALS` (every non-tool identifier pi injects — pi runs a script as `(async () => { … })` with these defined on `globalThis`, so a script may shadow one with its own binding), `PI_SANDBOX_BUILTINS` and `JS_GLOBALS` (QuickJS builtins and ambient language globals verified present in the sandbox, so the translator never mistakes one for a provider namespace or a bare tool), and `PI_SANDBOX_HOST_GLOBALS` (the host/environment globals, each classified present-in-the-sandbox XOR absent-with-an-`UNSUPPORTED_GLOBALS`-row — never both, never neither — an invariant locked by table-driven tests in `dialect/signals.test.ts`, so the vocabulary cannot drift from the real sandbox). `JS_GLOBALS`/`PI_SANDBOX_BUILTINS`/`PI_SANDBOX_GLOBALS` are additionally reconciled against a **live sandbox probe** by `core/pi-globals.test.ts` (it runs `Object.getOwnPropertyNames(globalThis)` inside Pi's real QuickJS sandbox through `executeInSandbox` from `test-support.ts` and fails in both directions: an unclassified sandbox global, or a table entry the sandbox lacks)
 - `shims.ts` — The inline runtime shims the translator splices in (`OPENCODE_SEARCH_SHIM`, `CLOUDFLARE_SEARCH_SHIM`/`DESCRIBE_SHIM`, `CODEMODE_KEYS_SHIM`, `namespaceKeysShim`) and the Cloudflare platform-method registry (`CLOUDFLARE_PLATFORM_SHIMS`/`_UNSUPPORTED`/`_METHODS`)
 - `guards.ts` — `isRecord`
 - `lexical.ts` — `stripComments` for the unparseable-TypeScript signal fallback
@@ -117,6 +119,45 @@ compatibility table in sync when a release changes the peer floor:
 9. `rewrite-tool-identifiers` — `tools["a-b"]` → `tools.a_b`; catalog-aware: with `options.tools` given, the written raw name resolves through `resolveToolPath` first, otherwise the naive `toCodemodeIdentifier` is used
 
 A JSON program (pass 3) is compiler-generated JavaScript: it skips the TypeScript passes and the statement translation and runs only `await-async-calls` and `rewrite-tool-identifiers` on the generated script, so raw-JavaScript string steps still get awaited and rewritten.
+
+## Compile-error excerpts (`diagnostics.ts`)
+pi reports a failed evaluation as only `SyntaxError: … / at codemode.js:L:C`
+(pi #12510: no source line, so models retry blind on shell-heavy scripts).
+`scriptFailureExcerpt` turns that into the offending line plus a caret, and the
+`tool_result` hook appends it to the result content.
+
+This is deliberately **not** a compile pass, and must not become one: the
+position belongs to the code pi *ran* (`event.input.code`), so it can only be
+mapped after execution, and a pass is a pure pre-sandbox string → string
+transform (`compile.ts` has no result to annotate). The module is still pure —
+`(code, resultText, { rewritten }) → excerpt | undefined` — so it is tested
+without pi.
+
+The mapping is the whole difficulty, and pi's own internals define it:
+
+- `vm.js` evaluates `(async () => {${code}\n})` as `codemode.js`, sharing line
+  1 with the script — reported **line** numbers already match, and only a
+  line-1 **column** has the 14-character prefix subtracted
+- QuickJS reports columns as 1-based **UTF-8 byte** offsets, so a column becomes
+  a character index before slicing (and wide CJK characters take two caret
+  columns)
+- a compile error's frame is `at codemode.js:L:C`; a runtime error's is
+  `at <anonymous> (codemode.js:L:C)` — only the former is expanded, per the
+  issue
+
+`diagnostics.live.test.ts` runs the real `executeCodemode` (through
+`executeInSandbox` in `test-support.ts`) and asserts the caret lands on the
+character QuickJS named, so a pi change that moves the wrapper or the column
+unit fails a test instead of mis-pointing every excerpt.
+
+Behavioral rules: never block a call (the script already ran); skip entirely
+when the result already carries an excerpt (`ALREADY_ANNOTATED` — pi fixed it
+upstream, or another extension annotated it); label the position as the
+compiled script when `originalCode !== compiledCode` (`rewritten`); clip long
+lines around the caret with `…`; and wrap the whole thing in `try/catch` in
+`index.ts` so a diagnostics bug can never replace a tool result. When appending
+content in `tool_result`, carry `event.structuredContent` through — replacing
+`content` otherwise drops it.
 
 ## Statement translation (`translate.ts`)
 
@@ -316,6 +357,10 @@ indistinguishable from Pi and is compiled as Pi (which is correct).
 - Non-erasable TypeScript: sucrase compiles `enum`/`namespace` into running
   JavaScript, where DeepSeek's erasable-only PTC reference would reject the
   program.
+- A compile-error excerpt describes the **compiled** script: after a fence strip,
+  a relocated `@options:` line or a dialect translation, the line numbers belong
+  to the code pi ran (the header says so). It is redundant once pi ships its own
+  excerpt — the guard skips a result that already contains one.
 - Identifier collisions: `web-search` / `web_search` both map to
   `tools.web_search`. Resolution is deterministic (the written raw name wins
   via the exact map; ambiguous fuzzy keys are dropped) and emits no warning.

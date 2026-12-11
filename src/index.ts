@@ -28,6 +28,7 @@ import { createCodemodeExtension } from "@earendil-works/pi-coding-agent";
 import { normalizeCodemodeArguments } from "./arguments.ts";
 import { compileCodemodeSource, type CompileResult } from "./compile.ts";
 import { isRecord } from "./core/guards.ts";
+import { scriptFailureExcerpt } from "./diagnostics.ts";
 import { isTranslatedDialect } from "./dialect/signals.ts";
 import {
   PI_CODEMODE_GUARD_DETAILS_KEY,
@@ -51,6 +52,17 @@ interface CompilationRecord {
  * and a late result for an evicted call simply goes unstamped.
  */
 const MAX_PENDING_RECORDS = 32;
+
+/**
+ * The text a tool result passed to the model, for the diagnostics scan. Images
+ * carry no text and are skipped.
+ */
+function resultText(content: readonly { type: string; text?: string }[] | undefined): string {
+  return (content ?? [])
+    .filter((item) => item.type === "text")
+    .map((item) => item.text ?? "")
+    .join("\n");
+}
 
 function toDetails(record: CompilationRecord): PiCodemodeGuardDetails {
   return {
@@ -105,6 +117,32 @@ export function createGuardedCodemodeApi(pi: ExtensionAPI): ExtensionAPI {
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     },
   }) as ExtensionAPI;
+}
+
+/**
+ * pi reports a failed evaluation as only `SyntaxError: … / at codemode.js:L:C`
+ * (issue #12510), so a model retries blind. Append the offending line with a
+ * caret — a diagnostic on the result, never a blocked call: the script already
+ * ran, and a wrong guess here costs a confusing line, not a failed call.
+ */
+function withExcerpt<Item extends { type: string; text?: string }>(
+  content: Item[],
+  event: { input: Record<string, unknown> },
+  record: CompilationRecord | undefined,
+): Item[] | undefined {
+  const code = event.input.code;
+  if (typeof code !== "string") return undefined;
+  try {
+    const excerpt = scriptFailureExcerpt(code, resultText(content), {
+      rewritten: record !== undefined && record.originalCode !== record.result.code,
+    });
+    if (!excerpt) return undefined;
+    const item = { type: "text", text: excerpt.text } as Item;
+    return [...content, item];
+  } catch {
+    // A diagnostics bug must never replace a tool result.
+    return undefined;
+  }
 }
 
 function notifyCompiled(ctx: ExtensionContext, result: CompileResult): void {
@@ -168,10 +206,20 @@ export default function codemodeGuardExtension(pi: ExtensionAPI): void {
   pi.on("tool_result", async (event) => {
     if (event.toolName !== "codemode") return;
     const record = records.get(event.toolCallId);
-    if (!record) return;
     records.delete(event.toolCallId);
 
-    const details = isRecord(event.details) ? event.details : {};
-    return { details: { ...details, [PI_CODEMODE_GUARD_DETAILS_KEY]: toDetails(record) } };
+    const details = record
+      ? { ...(isRecord(event.details) ? event.details : {}), [PI_CODEMODE_GUARD_DETAILS_KEY]: toDetails(record) }
+      : undefined;
+    const content = event.isError ? withExcerpt(event.content, event, record) : undefined;
+    if (!details && !content) return;
+    return {
+      ...(details === undefined ? {} : { details }),
+      ...(content === undefined ? {} : { content }),
+      // Replacing content drops structured content, so keep it when it exists.
+      ...(content !== undefined && event.structuredContent !== undefined
+        ? { structuredContent: event.structuredContent }
+        : {}),
+    };
   });
 }

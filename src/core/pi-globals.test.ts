@@ -14,13 +14,10 @@
 // The deep import bypasses Pi's package `exports` map (only `.` is exported)
 // by locating the package on disk and importing the file URL directly.
 
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
 import { describe, expect, it } from "vitest";
 
 import { UNSUPPORTED_GLOBALS } from "../dialect/signals.ts";
+import { executeInSandbox } from "../test-support.ts";
 import { JS_GLOBALS, PI_SANDBOX_BUILTINS, PI_SANDBOX_GLOBALS } from "./pi-globals.ts";
 
 /**
@@ -29,61 +26,14 @@ import { JS_GLOBALS, PI_SANDBOX_BUILTINS, PI_SANDBOX_GLOBALS } from "./pi-global
  */
 const CONDITIONALLY_INJECTED = new Set(["models"]);
 
-/** Locate Pi's package root: the resolved entry is `<root>/dist/index.js`. */
-function piPackageRoot(): string {
-  const candidates: string[] = [];
-  try {
-    const resolved: unknown = import.meta.resolve("@earendil-works/pi-coding-agent");
-    if (typeof resolved === "string" && resolved.startsWith("file:")) {
-      candidates.push(dirname(dirname(fileURLToPath(resolved))));
-    }
-  } catch {
-    // No `import.meta.resolve` in this runner — fall through to disk.
-  }
-  // `src/core/..` is the package root (a direct devDependency, so the symlink
-  // exists under `node_modules`), and the working directory is the same root.
-  candidates.push(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", "@earendil-works", "pi-coding-agent"));
-  candidates.push(join(process.cwd(), "node_modules", "@earendil-works", "pi-coding-agent"));
-
-  const root = candidates.find((candidate) => existsSync(join(candidate, "dist")));
-  if (!root) {
-    throw new Error(
-      `Could not locate the @earendil-works/pi-coding-agent package (tried: ${candidates.join(", ")}). ` +
-        "The live sandbox probe needs the installed Pi package on disk.",
-    );
-  }
-  return root;
-}
-
 /** Run `Object.getOwnPropertyNames(globalThis)` in Pi's real QuickJS sandbox. */
 async function sandboxGlobalThis(): Promise<Set<string>> {
-  const executeJs = join(piPackageRoot(), "dist", "extensions", "codemode", "execute.js");
-  if (!existsSync(executeJs)) {
-    throw new Error(
-      `Pi's codemode sandbox module moved: ${executeJs} does not exist. ` +
-        "Update this probe and reconcile core/pi-globals.ts / dialect/signals.ts against the new layout.",
-    );
-  }
-  const module = (await import(pathToFileURL(executeJs).href)) as {
-    executeCodemode: (
-      toolCallId: string,
-      input: { code: string },
-      signal: undefined,
-      onUpdate: undefined,
-      ctx: null,
-      options: Record<string, never>,
-    ) => Promise<{ content: Array<{ text?: string }> }>;
-  };
-  const result = await module.executeCodemode(
+  const { text } = await executeInSandbox(
+    "text(JSON.stringify(Object.getOwnPropertyNames(globalThis)));",
     "pi-globals-probe",
-    { code: "text(JSON.stringify(Object.getOwnPropertyNames(globalThis)));" },
-    undefined,
-    undefined,
-    null,
-    {},
   );
-  const json = /\[[\s\S]*\]/.exec((result.content ?? []).map((item) => item.text ?? "").join(""))?.[0];
-  if (!json) throw new Error(`Unexpected sandbox probe output: ${JSON.stringify(result.content)}`);
+  const json = /\[[\s\S]*\]/.exec(text)?.[0];
+  if (!json) throw new Error(`Unexpected sandbox probe output: ${text}`);
   return new Set(JSON.parse(json) as string[]);
 }
 

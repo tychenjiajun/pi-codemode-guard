@@ -648,3 +648,126 @@ describe("codemodeGuardExtension", () => {
     }
   });
 });
+
+describe("compile-failure excerpts (pi #12510)", () => {
+  /** The text pi composes for a failed script, with a QuickJS compile error. */
+  function failure(message: string, line: number, column: number): string {
+    return [
+      "Script failed",
+      "Wall time 0.1 seconds",
+      "Output:",
+      "Script error:",
+      `SyntaxError: ${message}`,
+      `    at codemode.js:${line}:${column}`,
+      "",
+      "No tool calls were made.",
+      "",
+    ].join("\n");
+  }
+
+  type Content = { type: string; text?: string }[];
+
+  it("appends the failing line and a caret to a failed script", async () => {
+    const mock = mockPi();
+    codemodeGuardExtension(mock.pi);
+    const ctx = mockContext();
+    const code = "const x = 1;\nconst y = (2;\n";
+
+    const result = (await firstHandler(mock, "tool_result")(
+      toolResultEvent("x1", {
+        input: { code },
+        isError: true,
+        content: [{ type: "text", text: failure("Unexpected token ';'", 2, 13) }],
+      }),
+      ctx,
+    )) as { content?: Content; details?: unknown };
+
+    expect(result.content).toHaveLength(2);
+    expect(result.content?.[1]?.text).toContain("at line 2, column 13:");
+    expect(result.content?.[1]?.text).toContain("> 2 | const y = (2;");
+    // No compile record: the guard did not rewrite the script.
+    expect(result.details).toBeUndefined();
+  });
+
+  it("labels the excerpt as the compiled script when the guard rewrote it", async () => {
+    const mock = mockPi();
+    codemodeGuardExtension(mock.pi);
+    const ctx = mockContext();
+
+    const call: Record<string, unknown> = {
+      type: "tool_call",
+      toolName: "codemode",
+      toolCallId: "x2",
+      input: { code: "```js\nconst y = (2;\n```" },
+    };
+    await firstHandler(mock, "tool_call")(call, ctx);
+    const compiled = (call.input as { code: string }).code;
+    expect(compiled).toBe("const y = (2;");
+
+    const result = (await firstHandler(mock, "tool_result")(
+      toolResultEvent("x2", {
+        input: { code: compiled },
+        isError: true,
+        content: [{ type: "text", text: failure("Unexpected token ';'", 1, 28) }],
+        details: { calls: [] },
+      }),
+      ctx,
+    )) as { content?: Content; details?: unknown };
+
+    // Both effects: the excerpt and the interop contract stamp.
+    expect(result.content?.[1]?.text).toContain("at line 1, column 14 of the compiled script:");
+    expect(readPiCodemodeGuardDetails(result.details)?.passes).toContain("strip-code-fence");
+  });
+
+  it("leaves a successful result's content alone", async () => {
+    const mock = mockPi();
+    codemodeGuardExtension(mock.pi);
+    const ctx = mockContext();
+    const content = [{ type: "text", text: "Script completed\nOutput:\n1\n" }];
+
+    const result = (await firstHandler(mock, "tool_result")(
+      toolResultEvent("x3", { input: { code: "return 1;" }, content }),
+      ctx,
+    )) as { content?: Content } | undefined;
+
+    // Nothing was compiled and nothing failed: the hook stays out of the way.
+    expect(result).toBeUndefined();
+  });
+
+  it("ignores a result that already carries an excerpt", async () => {
+    const mock = mockPi();
+    codemodeGuardExtension(mock.pi);
+    const ctx = mockContext();
+    const text = `${failure("Unexpected token ';'", 1, 13)}\n  1 | const y = (2;\n> 1 |             ^`;
+
+    const result = await firstHandler(mock, "tool_result")(
+      toolResultEvent("x4", {
+        input: { code: "const y = (2;" },
+        isError: true,
+        content: [{ type: "text", text }],
+      }),
+      ctx,
+    );
+    expect(result).toBeUndefined();
+  });
+
+  it("ignores another tool's error", async () => {
+    const mock = mockPi();
+    codemodeGuardExtension(mock.pi);
+    const ctx = mockContext();
+
+    const result = await firstHandler(mock, "tool_result")(
+      {
+        type: "tool_result",
+        toolName: "bash",
+        toolCallId: "b2",
+        input: { command: "ls" },
+        isError: true,
+        content: [{ type: "text", text: failure("Unexpected token ';'", 1, 1) }],
+        details: {},
+      },
+      ctx,
+    );
+    expect(result).toBeUndefined();
+  });
+});

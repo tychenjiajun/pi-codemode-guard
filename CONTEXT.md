@@ -315,9 +315,12 @@ tool_call event (index.ts)
         │  compiled code
         ▼
 codemode sandbox executes the script
-        │
+        │  (a SyntaxError here is only `… at codemode.js:L:C`)
         ▼
-tool_result event → details.piCodemodeGuard + compile receipt
+tool_result event (index.ts)
+  details.piCodemodeGuard + compile receipt
+  diagnostics.ts          ← only when the script failed to parse:
+  scriptFailureExcerpt      the failing line + caret, from the ran code
 ```
 
 The pipeline targets **pi ≥ 1.8.0**: a script is the body of
@@ -403,3 +406,10 @@ the result.
   present) and clears itself after a few seconds.
 - **guard details** — `details.piCodemodeGuard`, the versioned record of what
   the compiler changed.
+- **compile-error excerpt** — the failing line of the *ran* script plus a
+  caret, appended to a failed result by `diagnostics.ts` (pi #12510). Positions
+  come from QuickJS's `codemode.js:L:C`, where line 1 shares the
+  `(async () => {` wrapper and columns are UTF-8 **byte** offsets. It is a
+  `tool_result` diagnostic, not a pass: nothing about it is pre-sandbox, and it
+  never blocks a call. An incomplete script is reported past the last line, so
+  the excerpt quotes the tail and carries no column.

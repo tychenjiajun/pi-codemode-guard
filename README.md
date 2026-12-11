@@ -11,7 +11,7 @@ English | [简体中文](./docs/README.zh-CN.md)
 [![pi extension](https://img.shields.io/badge/pi-extension-7c3aed.svg)](https://pi.dev/docs/latest/extensions)
 [![pi package](https://img.shields.io/badge/pi-package-7c3aed.svg)](https://pi.dev/docs/latest/packages)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)](./tsconfig.json)
-[![Tests](https://img.shields.io/badge/tests-456%20passing-brightgreen.svg)](./package.json)
+[![Tests](https://img.shields.io/badge/tests-505%20passing-brightgreen.svg)](./package.json)
 [![CI](https://github.com/tychenjiajun/pi-codemode-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/tychenjiajun/pi-codemode-guard/actions/workflows/ci.yml)
 [![npm downloads](https://img.shields.io/npm/dm/pi-codemode-guard.svg)](https://www.npmjs.com/package/pi-codemode-guard)
 [![pnpm](https://img.shields.io/badge/package%20manager-pnpm-f69220.svg)](https://pnpm.io)
@@ -119,7 +119,7 @@ Real failures from pi sessions and the pi tracker:
 
 ## What it does
 
-Two hooks, installed automatically:
+Three hooks, installed automatically:
 
 1. **Argument normalization** (`prepareArguments`). Pi validates tool arguments
    *before* any execution hook, so the guard adds a shim to the codemode tool
@@ -129,6 +129,11 @@ Two hooks, installed automatically:
    tool-call programs.
 2. **Script compilation** (the `tool_call` event). The validated `code` is
    compiled in place by `compile.ts`.
+3. **Compile-error excerpts** (the `tool_result` event). When the script does
+   not parse, pi reports only `SyntaxError: … at codemode.js:16:28`. The guard
+   appends the failing line with a caret, quoted from the code pi ran
+   ([pi #12510](https://github.com/earendil-works/pi/issues/12510)). See
+   [Compile-error excerpts](#compile-error-excerpts).
 
 ### Compile passes
 
@@ -166,6 +171,38 @@ Translation is **statement-based**: a snippet may mix dialects, and each
 construct is repaired by its shape rather than by one dialect detected for the
 whole snippet. The per-dialect pass ids above are reported for attribution; a
 single compile can list several of them at once (plus `translate-statements`).
+
+### Compile-error excerpts
+
+A script that does not parse after every pass is returned unchanged, and pi's
+sandbox then reports only a name, a message and a position — no source line.
+The model has to count columns in a script it wrote as one JSON string, and
+usually retries blind on exactly the code that needs care: shell commands in
+template literals, where `${PCT}` interpolates and an inner backtick ends the
+template (pi issue [#12510](https://github.com/earendil-works/pi/issues/12510)).
+So the `tool_result` hook appends the offending line to the result:
+
+```text
+at line 2, column 25:
+  1 | const pct = 1;
+> 2 | const t = `echo ${pct} `date``;
+                              ^
+hint: a JavaScript template literal interpolates ${...}; use a quoted string or escape the $ in shell code
+```
+
+The excerpt is quoted from the code pi **ran** (`event.input.code`), and the
+reported column is mapped back through the two things QuickJS's position means:
+the `(async () => {` wrapper that shares line 1, and UTF-8 **byte** columns.
+The mapping is locked by a live test against pi's real sandbox
+(`src/diagnostics.live.test.ts`), so a pi change that moves the wrapper fails a
+test instead of mis-pointing every caret. An incomplete script (an unclosed
+brace, paren or string) is reported *past* the last line — the wrapper's closing
+`})` — so there the guard quotes the tail instead of inventing a position.
+
+It never blocks a call: the script already ran, so the guard only adds a
+diagnostic, and a result that already carries an excerpt (pi fixed this
+upstream, or another extension did) is left exactly as it is. Only `SyntaxError`
+positions are expanded — runtime errors stay as pi reports them.
 
 ## Dialects
 
@@ -361,6 +398,9 @@ dialect exists so a Codex script is reported and its boundaries are surfaced.
 - Members of `Promise.all` / `allSettled` / `race` / `any` and promises chained
   with `.then` / `.catch` / `.finally`.
 - Envelope shapes that already failed pi validation before the arguments hook.
+- **Runtime** errors: the guard only expands a compile (`SyntaxError`) position —
+  that is what [#12510](https://github.com/earendil-works/pi/issues/12510) asks
+  for, and a runtime stack already points at the model's own call site.
 
 ### Known limitations
 
@@ -393,6 +433,11 @@ dialect exists so a Codex script is reported and its boundaries are surfaced.
   none of them), a `namespace` option keeps it (a `namespace`-filtered entry
   carries only `{ name, description }`, so `ALL_TOOLS` cannot reproduce it),
   and a script that binds `searchTools` or `ALL_TOOLS` itself keeps it.
+- A compile-error excerpt describes the **compiled** script: if the guard
+  rewrote the source (a stripped fence, a relocated `@options:` line, a
+  translated dialect), the line numbers belong to the code pi ran, and the
+  header says so. It is also redundant once pi ships its own excerpt — the
+  guard skips a result that already contains one.
 
 ## Install
 

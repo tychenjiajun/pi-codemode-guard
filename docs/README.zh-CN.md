@@ -11,7 +11,7 @@
 [![pi extension](https://img.shields.io/badge/pi-extension-7c3aed.svg)](https://pi.dev/docs/latest/extensions)
 [![pi package](https://img.shields.io/badge/pi-package-7c3aed.svg)](https://pi.dev/docs/latest/packages)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6.svg)](../tsconfig.json)
-[![Tests](https://img.shields.io/badge/tests-456%20passing-brightgreen.svg)](../package.json)
+[![Tests](https://img.shields.io/badge/tests-505%20passing-brightgreen.svg)](../package.json)
 [![CI](https://github.com/tychenjiajun/pi-codemode-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/tychenjiajun/pi-codemode-guard/actions/workflows/ci.yml)
 [![npm downloads](https://img.shields.io/npm/dm/pi-codemode-guard.svg)](https://www.npmjs.com/package/pi-codemode-guard)
 [![pnpm](https://img.shields.io/badge/package%20manager-pnpm-f69220.svg)](https://pnpm.io)
@@ -113,13 +113,18 @@ pi install npm:pi-codemode-guard
 
 ## 它做了什么
 
-自动安装两个钩子：
+自动安装三个钩子：
 
 1. **参数规范化**（`prepareArguments`）。pi 在任何执行钩子*之前*就校验工具参数，
    因此本扩展会向 codemode 工具定义注入一个垫片。它接受裸字符串、常见字段别名
    （`script`、`source`、`javascript`、`input`、…）、嵌套的源码对象
    （`{ code: { language, content } }`）、单条 JSON 工具调用，以及 JSON 工具调用程序。
 2. **脚本编译**（`tool_call` 事件）。通过校验的 `code` 就地由 `compile.ts` 编译。
+3. **编译错误摘录**（`tool_result` 事件）。脚本无法解析时，pi 只报告
+   `SyntaxError: … at codemode.js:16:28`。本扩展会追加出错的那一行和指向它的
+   插入符（caret），内容取自 pi 实际运行的代码
+   （[pi #12510](https://github.com/earendil-works/pi/issues/12510)）。见
+   [编译错误摘录](#编译错误摘录)。
 
 ### 编译 Pass
 
@@ -155,6 +160,35 @@ JavaScript：它会跳过语句翻译，只在结果上运行 `await-async-calls
 翻译是**基于语句**的：一段脚本可以混用多种方言，每个构造都按其形态修复，而不是
 依据整段检测出的单一方言。上表中的各方言 pass id 仅用于归因；一次编译可以同时
 列出多个（外加 `translate-statements`）。
+
+### 编译错误摘录
+
+如果走完所有 pass 后脚本仍无法解析，它会被原样返回，随后 pi 的沙箱只报告名字、
+消息和位置 —— 没有源码行。模型不得不在一段自己以单个 JSON 字符串写出的脚本里
+数列号，往往正好在需要小心的地方盲目重试：模板字面量里的 shell 命令，`${PCT}`
+会被插值，内层反引号会提前结束模板
+（pi 议题 [#12510](https://github.com/earendil-works/pi/issues/12510)）。
+因此 `tool_result` 钩子会把出错的那一行追加到结果里：
+
+```text
+at line 2, column 25:
+  1 | const pct = 1;
+> 2 | const t = `echo ${pct} `date``;
+                              ^
+hint: a JavaScript template literal interpolates ${...}; use a quoted string or escape the $ in shell code
+```
+
+摘录引用的是 pi **实际运行**的代码（`event.input.code`），报告的列号会按 QuickJS
+位置的两种含义换算：与第一行共享的 `(async () => {` 包装前缀，以及按 UTF-8
+**字节**计数的列。这个换算由针对 pi 真实沙箱的实测测试
+（`src/diagnostics.live.test.ts`）锁定，所以 pi 一旦挪动包装前缀就会有测试失败，
+而不是让每个插入符都指错位置。不完整的脚本（未闭合的括号、引号）报错位置在
+最后一行*之后* —— 即包装的收尾 `})` 行 —— 此时本扩展引用脚本尾部，而不是编造
+一个位置。
+
+它永远不会阻断调用：脚本已经跑过了，所以本扩展只追加诊断；若结果里已经有摘录
+（pi 上游修复了，或别的扩展加了），则原样保留。只展开 `SyntaxError` 的位置 ——
+运行时错误保持 pi 报告的形态。
 
 ## 方言
 
@@ -334,6 +368,9 @@ PTC 的输出通道，与 Pi 兼容。
 - `Promise.all` / `allSettled` / `race` / `any` 的成员，以及用
   `.then` / `.catch` / `.finally` 链起来的 promise。
 - 在参数钩子之前就已没通过 pi 校验的信封结构。
+- **运行时**错误：本扩展只展开编译（`SyntaxError`）位置 —— 这正是
+  [#12510](https://github.com/earendil-works/pi/issues/12510) 的诉求，而运行时
+  堆栈本来就指向模型自己的调用点。
 
 ### 已知限制
 
@@ -358,6 +395,9 @@ PTC 的输出通道，与 Pi 兼容。
   `.then`/`.catch`/`.finally` 链会保留原调用（数组没有这些方法）；`namespace`
   选项会保留原调用（按 namespace 过滤的条目只有 `{ name, description }`，
   `ALL_TOOLS` 无法复现）；脚本自己绑定了 `searchTools` 或 `ALL_TOOLS` 时也会保留原调用。
+- 编译错误摘录描述的是**编译后**的脚本：若本扩展改写过来源（剥掉代码围栏、
+  搬移 `@options:` 行、翻译过方言），行号属于 pi 实际运行的代码，摘录头部会注明。
+  等 pi 自带摘录后它也就多余了 —— 结果中已有摘录时本扩展会跳过。
 
 ## 安装
 
