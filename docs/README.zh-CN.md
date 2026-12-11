@@ -142,6 +142,7 @@ pi install npm:pi-codemode-guard
 | `unwrap-iife` | `(async () => { … })();` | `…` |
 | `translate-statements` | 一次基于语句的翻译，覆盖所有方言构造 | OpenCode/Cloudflare/TanStack/Vercel/PTC/Codex 构造各自独立翻译 |
 | `opencode-dialect` | `await tools.orders.lookup({…})` | `await tools.orders_lookup({…})` |
+| `opencode-dialect` | `search({ query, limit })`（OpenCode 的内置函数）| 一个 `await searchTools(...)` 垫片，返回 `{ items, remaining, next }` |
 | `cloudflare-dialect` | `await codemode.lookupOrder({…})` | `await tools.lookupOrder({…})` |
 | `tanstack-dialect` | `external_getWeather({…})` | `tools.getWeather({…})` |
 | `vercel-dialect` | `await tools["web-search"]({ q })` | `await tools.web_search({ q })` |
@@ -202,30 +203,35 @@ hint: a JavaScript template literal interpolates ${...}; use a quoted string or 
 `detectCodemodeDialect(code, { hadOptionsLine, hadExecLine })` 返回 `pi`、
 `opencode`、`cloudflare`、`tanstack`、`vercel`、`ptc`、`codex` 或 `unknown`，
 并附带命中的信号；上下文标志恢复了 options pass 移除的 `@options` / `@exec` 信号。
-OpenCode 独有信号包括 `$codemode`、`tools.<ns>.<tool>` 路径（Pi 的工具永远是单层的），
-以及 `Object.keys(tools)`。Cloudflare 信号包括 `codemode.<tool>` / `codemode.search`
+OpenCode 独有信号包括 `tools.<ns>.<tool>` 路径（Pi 的工具永远是单层的）、
+`Object.keys(tools)`，以及旧写法 `$codemode` 成员 —— 当前包暴露的全局 `search(...)`
+内置函数改由形态翻译，因为检测不依赖工具目录。Cloudflare 信号包括 `codemode.<tool>` / `codemode.search`
 平台调用，以及裸的 `async () => { … }` 程序包装。TanStack 信号是裸的
 `external_<tool>` 绑定引用（绝不会是 `tools.external_<tool>` 成员访问）。
 Vercel 信号（`vercel:tools.<name>`）是 TypeScript 源码（acorn 无法解析）且引用了
 `tools`，同时不带任何 OpenCode/TanStack/Cloudflare 信号 —— TanStack（`external_`）
-与 OpenCode（`$codemode` / 嵌套 `tools.<ns>.<tool>`）优先。DeepSeek Harness PTC
+与 OpenCode（旧写法 `$codemode` / 嵌套 `tools.<ns>.<tool>`）优先。DeepSeek Harness PTC
 信号是 `ptc:ToolCallError` 与 `ptc:import()`，以及仅当 acorn 无法解析
 TypeScript 时的 `ptc:Object.keys(tools)`；OpenCode 的结构性信号
-（`$codemode` / 嵌套 `tools.<ns>.<tool>`）、TanStack 与 Cloudflare 优先，但 PTC
+（旧写法 `$codemode` / 嵌套 `tools.<ns>.<tool>`）、TanStack 与 Cloudflare 优先，但 PTC
 自身信号优先于 OpenCode 也使用的通用 `Object.keys(tools)` 形态；Codex 信号是
 `@exec` pragma 与 Codex 专有辅助函数（`yield_control`、`notify`、`generatedImage`、
 `audio`），因为 Codex 脚本也会用到 `ALL_TOOLS`/`models`，它们优先于 Pi 自身的辅助
 函数信号；Vercel 仍是通用的 TypeScript 回退，因此不带任何这些信号的 PTC 程序仍会
 正确地按 `vercel` 编译。
 
-当方言为 `opencode` 时，`compileOpencodeDialect` 会在 await pass 之前运行：
+当方言为 `opencode` 时，会翻译
+[`@opencode-ai/codemode`](https://github.com/anomalyco/opencode/tree/dev/packages/codemode)
+程序，且 `compileOpencodeDialect` 在 await pass 之前运行（`search(...)` 调用按形态
+修复，即使整段脚本没有被检测为 OpenCode）：
 
 | OpenCode (`@opencode-ai/codemode`) | Pi codemode |
 |---|---|
 | `tools.orders.lookup({…})` | `tools.orders_lookup({…})` —— 对照实时工具目录解析 |
 | `tools.context7["resolve-library-id"]({…})` | `tools.context7_resolve_library_id({…})` |
 | `tools.mcp.dev.radius.search({…})` | `tools.mcp__dev_radius__search({…})`（模糊名称匹配） |
-| `await tools.$codemode.search({ query, namespace, limit, offset })` | 一个 `await searchTools(...)` 垫片，返回 `{ items: [{ path, description, signature }], remaining, next }` |
+| `search({ query, namespace, limit, offset })` | 一个 `await searchTools(...)` 垫片，返回 `{ items: [{ path, description, signature }], remaining, next }` |
+| `await tools.$codemode.search(…)` | 同一个垫片 —— 为旧脚本保留的旧写法 |
 | `Object.keys(tools)` | `ALL_TOOLS.map((t) => t.name)` |
 | `Object.keys(tools.<ns>)` | 同一份 `ALL_TOOLS` 名称列表，按命名空间前缀过滤（普通与 `mcp__` 两种拼写） |
 | `for...in tools.<ns>` | 不改写 —— 发出警告并指向 `ALL_TOOLS.map((t) => t.name)` |
@@ -326,9 +332,11 @@ async TypeScript 函数体（仅限可擦除的 TypeScript），因此顶层 `aw
 | `ToolCallError` | 无对应能力 —— 会发出警告 |
 | `await import("node:fs")` | Pi 中不可用 —— 会发出警告 |
 
-宿主函数暴露在一个全局 `tools` 对象上，函数名是任意字符串（模型写
-`await tools.name(args)`，怪异名字用方括号访问 `tools["my-tool"](args)`）；
-`compilePtcDialect` 对照实时目录把它们映射为 Pi 的 `tools.<identifier>`。
+宿主函数暴露在一个全局 `tools` 对象上；PTC 的 seam 要求绑定全局名必须是可移植标识符
+（`[A-Za-z_][A-Za-z0-9_]*`，不含 `$`、不含连字符），因此模型写的是
+`await tools.name(args)`。`compilePtcDialect` 对照实时目录把它们映射为 Pi 的
+`tools.<identifier>`；方括号写法 `tools["my-tool"](args)` 仍会被翻译，作为防御性回退，
+但当前运行时无法声明这样的绑定。
 `ToolCallError`（PTC 失败工具调用的拒绝值，带 `.toolName`）与
 `await import(...)`（PTC 访问 Node API 的方式）在 Pi 中没有对应能力 ——
 Pi 失败的工具调用以普通 `Error` 拒绝，QuickJS 沙箱没有 `import`、`fetch`
@@ -380,6 +388,10 @@ PTC 的输出通道，与 Pi 兼容。
   除非最后一段恰好是实时目录中的工具（`` `foo.read` 不是 Pi 工具路径 `` 提示）。
   provider 改写仍会运行：`translate.ts` 会把 Cloudflare 规则应用到每条语句上，
   前提是目录能确认。
+- 只含 `search(...)` 这一种 OpenCode 构造的脚本仍会报告 `dialect: unknown` ——
+  检测不看目录，裸 `search(...)` 对象调用不足以区分；当脚本没有其他 OpenCode 信号
+  时，名为 `search` 的 Pi 工具也会优先于发现式改写。可用
+  `translateCodemode(code, { dialect: "opencode" })` 强制按 OpenCode 处理。
 - 工具句柄的属性访问（`tools.read.length`）只有在实时目录确认了首段时才会被
   保留，而检测不看目录 —— 因此这类源码在契约里仍会报告 `dialect: "opencode"`。
   链的其余部分从不校验：无法解析的 `tools.<tool>.<property>`（`tools.read.zzz`）

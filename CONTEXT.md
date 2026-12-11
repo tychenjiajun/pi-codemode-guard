@@ -80,16 +80,17 @@ The three observed real-world failures this extension exists for:
 ## OpenCode dialect (`@opencode-ai/codemode`, https://github.com/anomalyco/opencode/tree/dev/packages/codemode)
 
 OpenCode's `packages/codemode` has the **same `{ code }` envelope** but a
-different program API. `detectCodemodeDialect` flags it from `$codemode`, a
-`tools.<ns>.<tool>` path (Pi tools are single-level), or `Object.keys(tools)`.
-`compileOpencodeDialect` then rewrites:
+different program API. `detectCodemodeDialect` flags it from a
+`tools.<ns>.<tool>` path (Pi tools are single-level), `Object.keys(tools)`, or
+the legacy `$codemode` member. `compileOpencodeDialect` then rewrites:
 
 | OpenCode | Pi |
 |---|---|
 | `tools.orders.lookup({ id })` | `tools.orders_lookup({ id })` |
 | `tools.context7["resolve-library-id"]({ name })` | `tools.context7_resolve_library_id({ name })` |
 | `tools.mcp.dev.radius.search({ query })` | `tools.mcp__dev_radius__search({ query })` |
-| `await tools.$codemode.search({ query, namespace, limit, offset })` | `await searchTools(...)` shim returning `{ items: [{ path, description, signature }], remaining, next }` |
+| `search({ query, namespace, limit, offset })` | a `searchTools(...)` shim (awaited) returning `{ items: [{ path, description, signature }], remaining, next }` |
+| `await tools.$codemode.search({ query, namespace, limit, offset })` | the same shim — a legacy spelling kept for older transcripts |
 | `Object.keys(tools)` | `ALL_TOOLS.map((t) => t.name)` |
 | `Object.keys(tools.<ns>)` | the same name list filtered by the namespace's identifier prefix (plain and `mcp__` spellings) |
 | `for...in tools.<ns>` | not rewritten — warns and is left as is |
@@ -180,7 +181,7 @@ discovery is embedded in the tool description — so nothing is shimmed.
 **Detection.** `detectCodemodeDialect` reports `vercel:tools.<name>` when the
 source is TypeScript (acorn cannot parse it), references `tools`, and carries no
 OpenCode/TanStack/Cloudflare signal. TanStack (`external_`) and OpenCode
-(`$codemode` / nested `tools.<ns>.<tool>`) signals are checked first and take
+(legacy `$codemode` / nested `tools.<ns>.<tool>`) signals are checked first and take
 priority.
 
 ## DeepSeek Harness PTC dialect (`@deepseek-ai/dsh-ptc-runtime-node`)
@@ -191,21 +192,24 @@ tool. Pi's codemode tool takes `{ code }`; the argument-normalization shim reads
 only `code` (or an alias field), so the extra `description` field is ignored.
 `code` is the body of an async
 TypeScript function (erasable TypeScript only), so top-level `await`/`return`
-work. Host functions are exposed as a global `tools` object whose function
-names are arbitrary strings; `console.log(...)` and `return` are PTC's output
+work. Host functions are exposed as a global `tools` object; the seam restricts
+binding globals to portable identifiers (`[A-Za-z_][A-Za-z0-9_]*`, so no `$` and
+no dashed names), so model-written calls are `await tools.name(args)`.
+`console.log(...)` and `return` are PTC's output
 channels and are Pi-compatible.
 
 | DeepSeek PTC | Pi codemode |
 |---|---|
 | `{ code, description }` | `{ code }` (`description` ignored) |
-| `await tools["web-search"]({ q })` | `await tools.web_search({ q })` — resolved against the live catalog |
+| `await tools["web-search"]({ q })` | `await tools.web_search({ q })` — resolved against the live catalog (defensive: current PTC binding names are portable identifiers only) |
 | `Object.keys(tools)` | `ALL_TOOLS.map((t) => t.name)` |
 | `const c: string = "London";` | `const c = "London";` — TypeScript stripped via sucrase |
 | `ToolCallError` | no equivalent — a warning is emitted |
 | `await import("node:fs")` | unavailable in Pi — a warning is emitted |
 
-Model-written calls use `await tools.name(args)`, with quoted access
-`tools["my-tool"](args)` for exotic names, whereas Pi uses `tools.<identifier>`
+Model-written calls use `await tools.name(args)`. Quoted access
+`tools["my-tool"](args)` is still translated as a defensive fallback, though a
+current PTC runtime cannot declare such a binding; Pi uses `tools.<identifier>`
 with every invalid character replaced by `_` —
 `compilePtcDialect(code, { tools })` (see `translate.ts`) rewrites them against the
 live catalog. Failed tool calls in PTC reject with `ToolCallError` (a PTC-only
@@ -216,7 +220,7 @@ QuickJS sandbox has no `import`, `fetch`, or Node APIs. The pipeline runs
 
 **Detection.** `detectCodemodeDialect` reports PTC from `ptc:ToolCallError`,
 `ptc:import()`, and — only when acorn cannot parse the TypeScript —
-`ptc:Object.keys(tools)`. OpenCode's structural signals (`$codemode`, nested
+`ptc:Object.keys(tools)`. OpenCode's structural signals (legacy `$codemode`, nested
 `tools.<ns>.<tool>`), TanStack, and Cloudflare take priority; PTC's own signals
 outrank the generic `Object.keys(tools)` shape that OpenCode also uses. Vercel
 remains the generic TypeScript fallback, so a PTC program with none of these
@@ -379,14 +383,15 @@ the result.
   `<dialect>-dialect(N)` ids (one per rule group that fired).
 - **dialect** — `pi`, `opencode`, `cloudflare`, `tanstack`, `vercel`, `ptc`,
   `codex`, or `unknown`; OpenCode is the
-  `@opencode-ai/codemode` program API (nested tool paths, `$codemode.search`),
+  `@opencode-ai/codemode` program API (nested tool paths, the `search(...)`
+  discovery builtin, legacy `$codemode.search`),
   Cloudflare is the `@cloudflare/codemode` API (`codemode.*`, named providers,
   bare `async () => { … }` wrapper), TanStack is `@tanstack/ai-code-mode`
   (`external_<tool>` bindings in TypeScript source), Vercel is
   `@ai-sdk/code-mode` (`{ js }` envelope, TypeScript source, bracket access
   `tools["raw-name"]`), DeepSeek Harness PTC is
   `@deepseek-ai/dsh-ptc-runtime-node` (`run_code({ description, code })`,
-  global `tools` with arbitrary raw names, TypeScript source), and OpenAI Codex
+  global `tools` with portable-identifier binding names, TypeScript source), and OpenAI Codex
   is `codex-rs/code-mode-runtime` (`exec({ code })`, `// @exec:` pragma,
   Codex-only helpers, Pi-identical tool identifiers). Detection runs as
   `detectCodemodeDialect(code, { hadOptionsLine, hadExecLine })` — the flags

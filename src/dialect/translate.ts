@@ -8,8 +8,9 @@
 // the detected dialect's statements were repaired.
 //
 // `translateCodemode` parses the source once and translates each construct by
-// its shape, not by the snippet's dialect: OpenCode namespace paths and
-// `$codemode.search`, Cloudflare `codemode.*` and named providers, TanStack
+// its shape, not by the snippet's dialect: OpenCode namespace paths and its
+// global `search(...)` builtin (`$codemode.search` is kept as a legacy
+// spelling), Cloudflare `codemode.*` and named providers, TanStack
 // `external_<tool>` bindings, Vercel/PTC `tools["raw-name"]` access, Codex-only
 // helpers, bare tool calls (`search(...)` -> `tools.search(...)`), and Pi-native
 // repairs (`searchTools("")` -> `ALL_TOOLS`). Each
@@ -133,6 +134,37 @@ function isBlankQuery(node: AstNode): boolean {
     return typeof cooked === "string" && cooked.trim() === "";
   }
   return false;
+}
+
+/**
+ * OpenCode's `search(...)` input fields (`SearchInput` in
+ * `@opencode-ai/codemode`): `{ query?, namespace?, limit?, offset? }`.
+ */
+const OPENCODE_SEARCH_KEYS = new Set(["query", "namespace", "limit", "offset"]);
+
+/**
+ * Whether the call is OpenCode's builtin discovery call: a bare `search(...)`
+ * with exactly one object argument whose keys are all `SearchInput` fields.
+ * The input shape is the distinguishing signal — detection is catalog-free, so
+ * the translator keeps the rule off a Pi tool literally named `search` (whose
+ * schema can be anything) unless the snippet is detected as OpenCode.
+ */
+function isOpencodeSearchCall(node: AstNode): boolean {
+  if (node.type !== "CallExpression") return false;
+  const callee = node.callee as AstNode | undefined;
+  if (callee?.type !== "Identifier" || callee.name !== "search") return false;
+  const args = (node.arguments as AstNode[] | undefined) ?? [];
+  if (args.length !== 1) return false;
+  const request = args[0]!;
+  if (request.type !== "ObjectExpression") return false;
+  for (const property of (request.properties as AstNode[] | undefined) ?? []) {
+    if (property.type !== "Property" || property.computed === true) return false;
+    const key = property.key as AstNode;
+    const keyName =
+      key.type === "Identifier" ? key.name : key.type === "Literal" ? (key.value as unknown) : undefined;
+    if (typeof keyName !== "string" || !OPENCODE_SEARCH_KEYS.has(keyName)) return false;
+  }
+  return true;
 }
 
 /**
@@ -407,6 +439,37 @@ export function translateCodemode(code: string, options: TranslateOptions = {}):
             push(node, namespaceKeysShim(target.segments), "opencode");
           }
         }
+      }
+
+      // OpenCode's builtin discovery call: `search({ query, namespace, limit, offset })`.
+      // Current `@opencode-ai/codemode` exposes it as a synchronous global; Pi's
+      // `searchTools` is async, so the shim is spliced in awaited. A Pi tool
+      // literally named `search` wins outside the OpenCode dialect, keeping the
+      // bare-call rule below unchanged for that case.
+      if (
+        enabled("opencode") &&
+        isOpencodeSearchCall(node) &&
+        !isShadowedAt(node.callee as AstNode, parents, "search") &&
+        (dialect === "opencode" ||
+          only === "opencode" ||
+          resolveToolPath(["search"], catalog).matched === undefined)
+      ) {
+        // Keep every argument exactly as written; only the callee is replaced.
+        const call = `${OPENCODE_SEARCH_SHIM}${code.slice((node.callee as AstNode).end, node.end)}`;
+        const parent = parents[parents.length - 1];
+        if (parent?.type === "AwaitExpression" && parent.argument === node) {
+          // `await search(...)` -> the shim itself is already awaited.
+          const grandparent = parents[parents.length - 2];
+          const memberTarget = grandparent?.type === "MemberExpression" && grandparent.object === parent;
+          push(parent, memberTarget ? `(await ${call})` : call, "opencode");
+        } else {
+          // A synchronous OpenCode call becomes an awaited shim; parenthesize it
+          // when the result is dereferenced, so `search({...}).items` still reads
+          // the resolved value rather than the promise.
+          const memberTarget = parent?.type === "MemberExpression" && parent.object === node;
+          push(node, memberTarget ? `(await ${call})` : `await ${call}`, "opencode");
+        }
+        return;
       }
 
       // A bare tool call: `search({ ... })` -> `tools.search({ ... })`. Only when

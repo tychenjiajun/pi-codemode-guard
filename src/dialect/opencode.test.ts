@@ -47,6 +47,79 @@ describe("compileOpencodeDialect", () => {
     expect(result.code.startsWith("const page = await (async (__cm_req)")).toBe(true);
   });
 
+  it("compiles OpenCode's builtin search(...) to the awaited shim", () => {
+    const result = compileOpencodeDialect('const page = search({ query: "order status", limit: 5 });', {
+      tools: [],
+    });
+    expect(result.changed).toBe(true);
+    expect(result.code.startsWith("const page = await (async (__cm_req)")).toBe(true);
+    expect(result.code).toContain('({ query: "order status", limit: 5 })');
+    expect(result.code).toContain("items: __cm_items");
+  });
+
+  it("does not double-await an already awaited search call", () => {
+    const result = compileOpencodeDialect('const page = await search({ query: "x" });', { tools: [] });
+    expect(result.code.startsWith("const page = (async (__cm_req)")).toBe(true);
+    expect(result.code).not.toContain("await await");
+  });
+
+  it("parenthesizes the awaited value when the search result is dereferenced", () => {
+    const result = compileOpencodeDialect('const first = search({ query: "x" }).items[0];', { tools: [] });
+    expect(result.code.startsWith("const first = (await (async (__cm_req)")).toBe(true);
+  });
+
+  it("leaves a search call that is not OpenCode's input shape", () => {
+    const code = "await search({ q: 1 });";
+    const result = compileOpencodeDialect(code, { tools: [] });
+    expect(result.changed).toBe(false);
+    expect(result.code).toBe(code);
+  });
+
+  it("leaves a locally bound search function alone", () => {
+    const code = 'const search = (o) => o;\nconst r = search({ query: "x" });';
+    expect(compileOpencodeDialect(code, { tools: [] }).changed).toBe(false);
+  });
+
+  it("does not let a nested search binding block a top-level search call", () => {
+    const code = 'function pick(search) { return search; }\nconst page = search({ query: "x" });';
+    expect(compileOpencodeDialect(code, { tools: [] }).changed).toBe(true);
+  });
+
+  it("runs the search(...) builtin against Pi's searchTools", async () => {
+    const code = compileOpencodeDialect(
+      'const page = search({ query: "x", limit: 5 });\nreturn page;',
+      { tools: [] },
+    ).code;
+    const execute = new Function("searchTools", `return (async () => { ${code} })();`);
+    const results = Array.from({ length: 3 }, (_, i) => ({ name: `t${i}`, description: "d" }));
+    const page = (await execute(async () => results)) as {
+      items: Array<{ path: string }>;
+      remaining: number;
+      next: unknown;
+    };
+    expect(page.items.map((item) => item.path)).toEqual(["tools.t0", "tools.t1", "tools.t2"]);
+    expect(page.remaining).toBe(0);
+    expect(page.next).toBeNull();
+  });
+
+  it("is idempotent for the search(...) shim", () => {
+    const once = compileOpencodeDialect('const page = search({ query: "x" });', { tools: [] });
+    const twice = compileOpencodeDialect(once.code, { tools: [] });
+    expect(twice.changed).toBe(false);
+    expect(twice.code).toBe(once.code);
+  });
+
+  it("mixes search(...) with a namespace path in the full pipeline", () => {
+    const result = compileCodemodeSource(
+      'const page = search({ query: "x" });\nconst o = await tools.orders.lookup({ id: 1 });',
+      { tools: ["orders.lookup"] },
+    );
+    expect(result.dialect).toBe("opencode");
+    expect(result.passes).toContain("opencode-dialect(2)");
+    expect(result.code).toContain("searchTools(__cm_query");
+    expect(result.code).toContain("tools.orders_lookup({ id: 1 })");
+  });
+
   it("rewrites Object.keys(tools)", () => {
     const result = compileOpencodeDialect("const namespaces = Object.keys(tools);", { tools: [] });
     expect(result.code).toBe("const namespaces = ALL_TOOLS.map((__cm_tool) => __cm_tool.name);");

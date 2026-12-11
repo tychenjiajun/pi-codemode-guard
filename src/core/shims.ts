@@ -11,7 +11,11 @@
 
 import { toCodemodeIdentifier } from "./identifiers.ts";
 
-/** A runtime shim for `tools.$codemode.search(...)`, matching OpenCode's result shape. */
+/** A runtime shim for OpenCode's discovery builtin — `search({ query, namespace, limit, offset })`
+ * (the legacy `tools.$codemode.search(...)` spelling is translated to the same
+ * shim) — matching OpenCode's `{ items, remaining, next }` result shape. Pi's
+ * `searchTools` is async and OpenCode's `search` is synchronous, so the
+ * translator splices the shim in awaited. */
 export const OPENCODE_SEARCH_SHIM = `(async (__cm_req) => {
   const __cm_query = __cm_req?.query ?? "";
   const __cm_namespace = __cm_req?.namespace;

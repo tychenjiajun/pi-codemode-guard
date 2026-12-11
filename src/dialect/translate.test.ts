@@ -33,6 +33,30 @@ describe("translateCodemode: bare tool calls", () => {
   });
 });
 
+describe("translateCodemode: OpenCode search(...)", () => {
+  it("translates the global search builtin to the awaited shim", () => {
+    const result = translateCodemode('const hits = search({ query: "x" });', { tools: [] });
+    expect(result.groups.opencode).toBe(1);
+    expect(result.code.startsWith("const hits = await (async (__cm_req)")).toBe(true);
+  });
+
+  it("keeps a Pi tool named search when the snippet is not OpenCode", () => {
+    const result = translateCodemode('const r = await search({ query: "x" });', { tools: ["search"] });
+    expect(result.code).toBe('const r = await tools.search({ query: "x" });');
+    expect(result.groups.bare).toBe(1);
+    expect(result.groups.opencode).toBeUndefined();
+  });
+
+  it("prefers OpenCode discovery when the dialect is OpenCode", () => {
+    const result = translateCodemode('const r = await search({ query: "x" });', {
+      tools: ["search"],
+      dialect: "opencode",
+    });
+    expect(result.groups.opencode).toBe(1);
+    expect(result.code).not.toContain("tools.search");
+  });
+});
+
 describe("translateCodemode: blank searchTools query -> ALL_TOOLS", () => {
   it("converts `searchTools(\"\")` to ALL_TOOLS", () => {
     const result = translateCodemode("const hits = searchTools(\"\");", {});

@@ -67,7 +67,7 @@ Root files:
 `dialect/` — detection and translation:
 - `signals.ts` — Shared dialect vocabulary: the `CODEMODE_DIALECTS` list and `CodemodeDialect` type, `TANSTACK_BINDING_PREFIX`, and the `UNSUPPORTED_GLOBALS` table (globals pi's sandbox lacks — either a dialect row (`codex`/`ptc`) or a `runtime` row for a general-purpose API such as `fetch`/`crypto`/`Buffer` — with each row's warning message and distinctive-detection flag). The table is the single source of truth for both the detector's signals and the translator's warnings — add a dialect global or a `runtime` row there; every `runtime` row must also be classified in `PI_SANDBOX_HOST_GLOBALS` (`core/pi-globals.ts`), and no table name may appear in the translator's skip vocabulary — both enforced by `signals.test.ts`
 - `detect.ts` — `detectCodemodeDialect(code, { hadOptionsLine, hadExecLine })` (pi/opencode/cloudflare/tanstack/vercel/ptc/codex/unknown); the context flags restore the pragma signals that pass 2's split removed
-- `translate.ts` — The statement-based translator: one AST walk that applies every dialect's rewrite rules by construct shape (OpenCode namespace paths/`$codemode`, Cloudflare `codemode.*`/providers, TanStack `external_<tool>`, Vercel/PTC `tools["raw"]`, Codex-only helpers, bare tool calls, and the Pi-native blank-`searchTools` repair). It also exports the single-dialect entry points (`compileOpencodeDialect`, `compileCloudflareDialect`, `compileTanstackDialect`, `compileVercelDialect`, `compilePtcDialect`, `compileCodexDialect`) — thin `only`-scoped wrappers kept for the isolated dialect tests — and re-exports `cloudflareSanitize`/`cloudflareUnsanitize` from `cloudflare-names.ts`. There are no per-dialect compiler modules; the rules live only here. Its skip set (`RESERVED_GLOBALS`) is the present vocabulary only — `JS_GLOBALS` ∪ `PI_SANDBOX_GLOBALS` ∪ `PI_SANDBOX_BUILTINS` from `core/pi-globals.ts` — so an absent global can still be rewritten when the catalog confirms it, and is warned about only when nothing resolves
+- `translate.ts` — The statement-based translator: one AST walk that applies every dialect's rewrite rules by construct shape (OpenCode namespace paths + the `search(...)` builtin/legacy `$codemode`, Cloudflare `codemode.*`/providers, TanStack `external_<tool>`, Vercel/PTC `tools["raw"]`, Codex-only helpers, bare tool calls, and the Pi-native blank-`searchTools` repair). It also exports the single-dialect entry points (`compileOpencodeDialect`, `compileCloudflareDialect`, `compileTanstackDialect`, `compileVercelDialect`, `compilePtcDialect`, `compileCodexDialect`) — thin `only`-scoped wrappers kept for the isolated dialect tests — and re-exports `cloudflareSanitize`/`cloudflareUnsanitize` from `cloudflare-names.ts`. There are no per-dialect compiler modules; the rules live only here. Its skip set (`RESERVED_GLOBALS`) is the present vocabulary only — `JS_GLOBALS` ∪ `PI_SANDBOX_GLOBALS` ∪ `PI_SANDBOX_BUILTINS` from `core/pi-globals.ts` — so an absent global can still be rewritten when the catalog confirms it, and is warned about only when nothing resolves
 
 ## Why a tool proxy instead of an override
 `prepareArguments` runs **before** pi validates tool arguments, so it is the only
@@ -169,7 +169,7 @@ dialects, and each statement is translated by its shape:
 
 - `tools.<ns>.<tool>` → `tools.<identifier>` (OpenCode) — always, when the live catalog confirms the path, otherwise only when the detected dialect is OpenCode (the tool-handle guard below keeps `tools.read.length` intact)
 - tool-handle property access — when `chain.segments.length >= 2` and the first segment alone resolves to a live catalog tool, the chain is a property access on a tool handle (`tools.read.length`, `tools.bash.output`): no rewrite and no warning (`opencodeMember`); `tools.orders.lookup` (first segment not a tool) still flattens. Detection stays catalog-free, so such a source still reports `dialect: "opencode"` in the contract
-- `tools.$codemode.search(...)` → `OPENCODE_SEARCH_SHIM`; other `$codemode.*` warn
+- OpenCode's global `search({ query, namespace, limit, offset })` → `OPENCODE_SEARCH_SHIM`, awaited, and parenthesized when the result is dereferenced. The input shape must be exactly `SearchInput` (one object literal, keys within the four fields) and the call is rewritten when the detected dialect is OpenCode or no catalog tool is named `search`; a Pi tool named `search` keeps the bare-call rule below. `tools.$codemode.search(...)` maps to the same shim as a legacy spelling, and other `$codemode.*` warn
 - `codemode.search`/`codemode.describe` → Cloudflare shims; `codemode.run`/`step` and deep `codemode.*` paths warn; `codemode.<tool>` and named providers (`state.writeJson`) → `tools.<identifier>` when the catalog confirms them, and an unresolved named provider warns only when the detected dialect is `cloudflare` (otherwise silent unless the trailing segment is a live catalog tool, which gets the `provider-not-a-tool:<path>` hint), so `performance.now()`/`foo.bar()` never warn; a chain root that is itself an absent global (`crypto.read()`) skips **both** provider messages, so the single `unsupported:crypto` warning stands while a catalog-confirmed rewrite still applies
 - `external_<tool>` → `tools.<identifier>` (TanStack), scope-aware so a local/parameter binding is left alone
 - `tools["raw-name"]` → `tools.<identifier>` (Vercel/PTC) — only for the vercel/ptc dialect (plain JavaScript brackets are handled by `rewrite-tool-identifiers`, warning-free)
@@ -182,7 +182,8 @@ dialects, and each statement is translated by its shape:
 
 The detected `dialect` is still passed in, but only to pick the TypeScript pass,
 to disambiguate the two constructs OpenCode and PTC share (`Object.keys(tools)`
-and unresolved bracket names), to pick the unresolved-provider warning policy,
+and unresolved bracket names), to let OpenCode's `search(...)` builtin outrank a
+Pi tool named `search`, to pick the unresolved-provider warning policy,
 and for the interop contract. `compile.ts`
 reports `translate-statements` plus a `<dialect>-dialect(N)` pass id per group
 that fired, so one compile can list several dialect passes.
@@ -212,8 +213,16 @@ each also tried with the MCP `mcp__` prefix, then a fuzzy `normalizeToolKey`
 match (with and without `mcp_`), then a deterministic flatten with a warning —
 unless the first segment alone is a live tool: `tools.read.length` is a property
 access on the tool handle and is left alone (no rewrite, no warning).
-`tools.$codemode.search(...)` becomes an inline `searchTools(...)` shim echoing
-OpenCode's `{ items, remaining, next }` shape. `Object.keys(tools)` becomes
+`search({ query, namespace, limit, offset })` — OpenCode's global, synchronous
+discovery builtin — becomes an awaited inline `searchTools(...)` shim echoing
+OpenCode's `{ items, remaining, next }` shape. The input shape has to be exactly
+`SearchInput` (one object literal with keys among the four fields), and the
+rewrite runs when the snippet is detected as OpenCode or no Pi tool is named
+`search`; a real `search` tool keeps the bare-call rewrite. The older
+`tools.$codemode.search(...)` spelling is translated to the same shim — no
+published `@opencode-ai/codemode` exposes it (1.18.4 and the current nightlies
+all use the global `search`), so it is kept only for older transcripts — and
+other `$codemode.*` members warn. `Object.keys(tools)` becomes
 `ALL_TOOLS.map((t) => t.name)`; `Object.keys(tools.<ns>)` is rewritten to that
 list filtered by the namespace's identifier prefix (both the plain and `mcp__`
 spellings); `for...in tools.<ns>` is **not** rewritten — it warns and is left as
@@ -279,8 +288,8 @@ reaching the sandbox unparseable. There are no `searchTools` / `ALL_TOOLS` /
 description.
 Detection signal: `vercel:tools.<name>` — TypeScript source (acorn cannot parse
 it) that references `tools` and carries no OpenCode/TanStack/Cloudflare signal;
-TanStack (`external_`) and OpenCode (`$codemode` / nested `tools.<ns>.<tool>`)
-take priority.
+TanStack (`external_`) and OpenCode (legacy `$codemode` / nested
+`tools.<ns>.<tool>`) take priority.
 
 ## DeepSeek Harness PTC dialect (`@deepseek-ai/dsh-ptc-runtime-node`, https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/ptc-runtime/ptc-runtime-node)
 DeepSeek's PTC mode tool is `run_code({ description, code })`; Pi's codemode
@@ -288,11 +297,13 @@ tool takes `{ code }`, and `arguments.ts` reads only `code` (or an alias field),
 so the extra `description` field is ignored rather than specially handled.
 `code` is the body of an async TypeScript function
 (erasable TypeScript only), so top-level `await`/`return` work. Host functions
-are exposed as a global `tools` object whose names are arbitrary strings: the
-model writes `await tools.name(args)` or quoted access
-`await tools["my-tool"](args)`, and `compilePtcDialect(code, { tools })` rewrites
-them to Pi's `tools.<identifier>` against the live catalog (the same
-`resolveToolPath` fallback as OpenCode/Vercel). `Object.keys(tools)` lists tool
+are exposed as a global `tools` object; the seam restricts binding globals to
+portable identifiers (`[A-Za-z_][A-Za-z0-9_]*`, so no `$` and no dashed names),
+so the model writes `await tools.name(args)`, and `compilePtcDialect(code, { tools })`
+rewrites it to Pi's `tools.<identifier>` against the live catalog (the same
+`resolveToolPath` fallback as OpenCode/Vercel). Quoted access
+`tools["my-tool"](args)` is still rewritten as a defensive fallback, though a
+current runtime cannot declare such a binding. `Object.keys(tools)` lists tool
 names and becomes `ALL_TOOLS.map((t) => t.name)`. The source is TypeScript, so
 `ptc-typescript` strips the types via sucrase before `unwrap-iife`. A failed
 tool call rejects with `ToolCallError` (a PTC-only global with `.toolName`) —
@@ -307,7 +318,7 @@ channels and are Pi-compatible.
 
 Detection signal: `ptc:ToolCallError`, `ptc:import()`, and
 `ptc:Object.keys(tools)` — the last only when acorn cannot parse the
-TypeScript. OpenCode's structural signals (`$codemode`, nested
+TypeScript. OpenCode's structural signals (legacy `$codemode`, nested
 `tools.<ns>.<tool>`), TanStack, and Cloudflare take priority; PTC's own signals
 outrank the generic `Object.keys(tools)` shape that OpenCode also uses. Vercel
 remains the generic TypeScript fallback, so a PTC program with none of these
@@ -339,6 +350,12 @@ also mentions `ALL_TOOLS`/`models`. A Codex script with none of these signals is
 indistinguishable from Pi and is compiled as Pi (which is correct).
 
 ## Known limitations
+- A script whose only OpenCode construct is `search(...)` still reports
+  `dialect: "unknown"` (detection is catalog-free and a bare `search(...)`
+  object call is not distinctive), and a Pi tool literally named `search` wins
+  over the discovery rewrite when the snippet carries no other OpenCode signal —
+  call `translateCodemode(code, { dialect: "opencode" })` (or `only: "opencode"`)
+  or rename the tool to force discovery.
 - Statement-form Cloudflare programs that use only named providers (no
   `codemode.*`, no async-arrow wrapper) still detect as `unknown`, so the
   interop `dialect` is inaccurate — and, because the detected dialect is not
