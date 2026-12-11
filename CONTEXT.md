@@ -411,9 +411,10 @@ the result.
   present) and clears itself after a few seconds.
 - **guard details** — `details.piCodemodeGuard`, the versioned record of what
   the compiler changed.
-- **compile-error excerpt** — the failing line of the *ran* script plus a
+- **script-failure excerpt** — the failing line of the *ran* script plus a
   caret, appended to a failed result by `diagnostics.ts` (pi #12510). Positions
-  come from QuickJS's `codemode.js:L:C`, where line 1 shares the
+  come from QuickJS's `codemode.js:L:C` — bare for a compile error, inside
+  `at <anonymous> (…)` for a runtime failure — where line 1 shares the
   `(async () => {` wrapper and columns are UTF-8 **byte** offsets. It is a
   `tool_result` diagnostic, not a pass: nothing about it is pre-sandbox, and it
   never blocks a call. An incomplete script is reported past the last line, so

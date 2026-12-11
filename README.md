@@ -116,6 +116,12 @@ Real failures from pi sessions and the pi tracker:
   string only if it is wrapped, and then fails to run.
 - **Markdown fences.** The pi docs explicitly say "raw JavaScript source, not
   JSON and not a markdown code fence"; models ignore that.
+- **A heredoc inside a quoted string.** `tools.bash({ command: "node <<'JS'\n…" })`
+  has a raw newline inside `"…"`, so the script does not parse at all — in a
+  month of real sessions that was 11 of 40 script failures, every one of them a
+  wasted round trip with no tool call made. Four of them are repaired outright
+  (quoted literal → template literal); the rest now get the failing line quoted
+  instead of a bare `codemode.js:1:611`.
 
 ## What it does
 
@@ -129,11 +135,12 @@ Three hooks, installed automatically:
    tool-call programs.
 2. **Script compilation** (the `tool_call` event). The validated `code` is
    compiled in place by `compile.ts`.
-3. **Compile-error excerpts** (the `tool_result` event). When the script does
-   not parse, pi reports only `SyntaxError: … at codemode.js:16:28`. The guard
-   appends the failing line with a caret, quoted from the code pi ran
+3. **Script-failure excerpts** (the `tool_result` event). When the script fails,
+   pi reports only `SyntaxError: … at codemode.js:16:28` (or, for a runtime
+   failure, `TypeError: … at <anonymous> (codemode.js:11:45)`). The guard appends
+   the failing line with a caret, quoted from the code pi ran
    ([pi #12510](https://github.com/earendil-works/pi/issues/12510)). See
-   [Compile-error excerpts](#compile-error-excerpts).
+   [Script-failure excerpts](#script-failure-excerpts).
 
 ### Compile passes
 
@@ -148,6 +155,7 @@ Three hooks, installed automatically:
 | `vercel-typescript` | `const c: string = "London";` | `const c = "London";` |
 | `ptc-typescript` | `let total: number = 0;` | `let total = 0;` |
 | `strip-typescript` | `const n: number = 1;` (no dialect claimed it) | `const n = 1;` |
+| `repair-multiline-string` | `tools.bash({command: "node <<'JS'\n…\nJS"})` (a raw newline inside a quoted literal) | `tools.bash({command: `node <<'JS'\n…\nJS`})` (+ a warning) |
 | `unwrap-iife` | `(async () => { … })();` | `…` |
 | `translate-statements` | one statement-based pass over every dialect construct | OpenCode/Cloudflare/TanStack/Vercel/PTC/Codex constructs translated independently |
 | `opencode-dialect` | `await tools.orders.lookup({…})` | `await tools.orders_lookup({…})` |
@@ -173,7 +181,7 @@ construct is repaired by its shape rather than by one dialect detected for the
 whole snippet. The per-dialect pass ids above are reported for attribution; a
 single compile can list several of them at once (plus `translate-statements`).
 
-### Compile-error excerpts
+### Script-failure excerpts
 
 A script that does not parse after every pass is returned unchanged, and pi's
 sandbox then reports only a name, a message and a position — no source line.
@@ -202,8 +210,11 @@ brace, paren or string) is reported *past* the last line — the wrapper's closi
 
 It never blocks a call: the script already ran, so the guard only adds a
 diagnostic, and a result that already carries an excerpt (pi fixed this
-upstream, or another extension did) is left exactly as it is. Only `SyntaxError`
-positions are expanded — runtime errors stay as pi reports them.
+upstream, or another extension did) is left exactly as it is. Both QuickJS frame
+shapes are expanded — a compile error's bare `at codemode.js:L:C` and a runtime
+failure's `at <anonymous> (codemode.js:L:C)` — because both name a position in a
+script the model cannot search. A frame for another file (a nested `execute.js`
+eval) is ignored.
 
 ## Dialects
 
@@ -445,11 +456,16 @@ dialect exists so a Codex script is reported and its boundaries are surfaced.
   none of them), a `namespace` option keeps it (a `namespace`-filtered entry
   carries only `{ name, description }`, so `ALL_TOOLS` cannot reproduce it),
   and a script that binds `searchTools` or `ALL_TOOLS` itself keeps it.
-- A compile-error excerpt describes the **compiled** script: if the guard
+- A script-failure excerpt describes the **compiled** script: if the guard
   rewrote the source (a stripped fence, a relocated `@options:` line, a
   translated dialect), the line numbers belong to the code pi ran, and the
   header says so. It is also redundant once pi ships its own excerpt — the
   guard skips a result that already contains one.
+- The multiline-string repair only fixes what it can verify: a heredoc in a `"`
+  or `'` literal whose escapes round-trip cleanly becomes a template literal,
+  but a genuinely ambiguous nested heredoc (shell single quotes ending the
+  literal early, `\\"` from double escaping) is returned unchanged — the model
+  then gets the parse-error excerpt instead.
 
 ## Install
 

@@ -25,7 +25,7 @@ src/
   index.ts            pi extension entry (tool proxy + tool_call/tool_result hooks)
   arguments.ts        prepareArguments normalization
   compile.ts          the pipeline
-  diagnostics.ts      compile-error source excerpt (a tool_result concern, not a pass)
+  diagnostics.ts      script-failure source excerpt (a tool_result concern, not a pass)
   contract.ts         details.piCodemodeGuard interop contract
   ui.ts               compile receipt + transient footer status
   test-support.ts     shared test fixtures + the live-sandbox probe helper
@@ -35,15 +35,15 @@ src/
 ```
 
 Root files:
-- `index.ts` — Extension entry. Runs `createCodemodeExtension()` through a `pi` proxy that adds `prepareArguments` to the codemode tool; compiles validated `code` in the `tool_call` handler; stamps `details.piCodemodeGuard` and appends a compile-error excerpt in `tool_result`
+- `index.ts` — Extension entry. Runs `createCodemodeExtension()` through a `pi` proxy that adds `prepareArguments` to the codemode tool; compiles validated `code` in the `tool_call` handler; stamps `details.piCodemodeGuard` and appends a script-failure excerpt in `tool_result`
 - `arguments.ts` — Pre-validation argument normalization (`prepareArguments` shim): raw string, alias fields, nested source, JSON programs
-- `compile.ts` — The compiler pipeline (fences → options → JSON program → dialect TypeScript → generic strip-typescript → IIFE → statement translation → await → identifiers) and the public `CompileOptions`/`CompileResult`
+- `compile.ts` — The compiler pipeline (fences → options → JSON program → dialect TypeScript → generic strip-typescript → multiline-string repair → IIFE → statement translation → await → identifiers) and the public `CompileOptions`/`CompileResult`
 - `diagnostics.ts` — `scriptFailureExcerpt(code, resultText, { rewritten })`: turns pi's bare `SyntaxError: … / at codemode.js:L:C` into the failing line with a caret (pi #12510). Pure string → string, but a **result** concern: positions refer to the code pi ran, so it runs in `tool_result`, never in `compile.ts`
 - `contract.ts` — Versioned `details.piCodemodeGuard` interop contract
 - `ui.ts` — Compile receipt + transient footer status
 
 `core/` — pure, dialect-agnostic infrastructure (no rewriting):
-- `parse.ts` — Shared acorn parsing helpers (`parseScript`, `childNodes`, `walk`, `memberPropertyName`, `isFunctionNode`)
+- `parse.ts` — Shared acorn parsing helpers (`parseScript`, `parseError`, `childNodes`, `walk`, `memberPropertyName`, `isFunctionNode`)
 - `scope.ts` — Scope/binding analysis (`collectBoundNames`, `isShadowedAt`, `isReferenceIdentifier`, `isDeclarationPosition`, `patternBinds`), shared by detection, translation, the await pass and the identifier rewrite
 - `catalog.ts` — Tool catalog (`buildCatalog`) and catalog-aware path resolution (`resolveToolPath`, with dialect hooks for an alternate spelling and a fallback)
 - `cloudflare-names.ts` — Cloudflare's `sanitizeToolName` rules and `resolveCloudflarePath` (a `resolveToolPath` built with Cloudflare's spelling as the alternate identifier)
@@ -60,6 +60,7 @@ Root files:
 - `loose-json.ts` — tolerant JSON repair for the options body
 - `program.ts` — JSON tool-call programs → `await tools.<id>({...})` JavaScript
 - `typescript.ts` — TypeScript syntax stripping via sucrase (TanStack's `execute_typescript`, Vercel's `{ js }`, DeepSeek PTC's `run_code`, and any stray TypeScript)
+- `repair-multiline-string.ts` — rescues a script that cannot parse because a quoted literal holds raw newlines (a heredoc in `"…"`), by decoding the literal and re-encoding it as a template literal; kept only when the whole script then parses
 - `iife.ts` — Redundant async-IIFE unwrapping
 - `await-inject.ts` — acorn-based missing-`await` repair (the pi #10555 bug)
 - `rewrite.ts` — catalog-aware `tools["a-b"]` → `tools.a_b` identifier rewriting (`rewriteToolIdentifiers(code, tools?)`)
@@ -113,18 +114,20 @@ compatibility table in sync when a release changes the peer floor:
 3. `compile-json-program`
 4. `tanstack-typescript` / `vercel-typescript` / `ptc-typescript` — when the detected dialect is `tanstack`, `vercel`, or `ptc`; strips TypeScript syntax via sucrase before `unwrap-iife` can parse it
 5. `strip-typescript` — generic TypeScript fallback: only when the dialect is `unknown` and acorn cannot parse the script; best-effort sucrase strip, then the dialect is re-detected (never runs after a dialect TypeScript pass already ran)
+5. `repair-multiline-string(N)` — only when the script still does not parse: acorn's own `Unterminated string constant` position marks a quoted literal that contains raw newlines (a shell/node heredoc pasted into `"…"`); its escapes are decoded and re-encoded as a template literal, and the change is kept only when the whole script parses afterwards. The bogus `<dialect>-typescript` strip warning is dropped (the repair proves the source was JavaScript) and the dialect is re-detected
 6. `unwrap-iife`
 7. `translate-statements` — one statement-based pass over every dialect construct, with a `<dialect>-dialect(N)` id per group that fired (`opencode`, `cloudflare`, `tanstack`, `vercel`, `ptc`, `codex`, `bare`, plus `pi-search-empty(N)` for the blank-`searchTools` rule)
 8. `await-async-calls(N)` — insert missing `await` on `tools.*`/lookup helpers
 9. `rewrite-tool-identifiers` — `tools["a-b"]` → `tools.a_b`; catalog-aware: with `options.tools` given, the written raw name resolves through `resolveToolPath` first, otherwise the naive `toCodemodeIdentifier` is used
 
-A JSON program (pass 3) is compiler-generated JavaScript: it skips the TypeScript passes and the statement translation and runs only `await-async-calls` and `rewrite-tool-identifiers` on the generated script, so raw-JavaScript string steps still get awaited and rewritten.
+A JSON program (pass 3) is compiler-generated JavaScript: it skips the TypeScript passes, the multiline repair and the statement translation, and runs only `await-async-calls` and `rewrite-tool-identifiers` on the generated script, so raw-JavaScript string steps still get awaited and rewritten.
 
-## Compile-error excerpts (`diagnostics.ts`)
+## Script-failure excerpts (`diagnostics.ts`)
 pi reports a failed evaluation as only `SyntaxError: … / at codemode.js:L:C`
-(pi #12510: no source line, so models retry blind on shell-heavy scripts).
-`scriptFailureExcerpt` turns that into the offending line plus a caret, and the
-`tool_result` hook appends it to the result content.
+(pi #12510: no source line, so models retry blind on shell-heavy scripts) — and a
+runtime failure as only `TypeError: … / at <anonymous> (codemode.js:L:C)`.
+`scriptFailureExcerpt` turns either into the offending line plus a caret, and
+the `tool_result` hook appends it to the result content.
 
 This is deliberately **not** a compile pass, and must not become one: the
 position belongs to the code pi *ran* (`event.input.code`), so it can only be
@@ -141,9 +144,12 @@ The mapping is the whole difficulty, and pi's own internals define it:
 - QuickJS reports columns as 1-based **UTF-8 byte** offsets, so a column becomes
   a character index before slicing (and wide CJK characters take two caret
   columns)
-- a compile error's frame is `at codemode.js:L:C`; a runtime error's is
-  `at <anonymous> (codemode.js:L:C)` — only the former is expanded, per the
-  issue
+- a compile error's frame is bare `at codemode.js:L:C`, and a runtime failure's
+  innermost frame is `at <anonymous> (codemode.js:L:C)`. **Both are expanded**:
+  the mapping is the same, and a runtime `TypeError` at `codemode.js:78:65` of a
+  78-line script is as unfindable as a compile error. A frame for another file
+  (`execute.js`, an inner `<input>`) is never used, and a stack that mentions a
+  nested eval is quoted at the outermost `codemode.js` frame
 
 `diagnostics.live.test.ts` runs the real `executeCodemode` (through
 `executeInSandbox` in `test-support.ts`) and asserts the caret lands on the
@@ -176,7 +182,7 @@ dialects, and each statement is translated by its shape:
 - `Object.keys(tools)` → `ALL_TOOLS.map((t) => t.name)`; the spelling (`__cm_tool` vs `__ptc_tool`) and the `Object.keys(tools.<ns>)` behavior follow the detected dialect (OpenCode filters, PTC warns)
 - `for...in tools.<ns>` → opencode warning
 - Codex-only helpers (`audio`, `generatedImage`, `notify`, `yield_control`, `setTimeout`, `clearTimeout`) → warnings, guarded by local bindings
-- globals the sandbox lacks (the `runtime` group in `UNSUPPORTED_GLOBALS`, 25 non-distinctive rows: timers `setInterval`/`clearInterval`, `Intl`, `structuredClone`, `TextEncoder`/`TextDecoder`, `URL`/`URLSearchParams`, `crypto`, `fetch`, `process`, `require`, `Buffer`, plus `Atomics`, `WebAssembly`, `AbortController`, `Blob`, `Headers`, `Request`, `Response`, `FormData`, `localStorage`, `window`, `document`, `navigator`) → one warning per identifier, never a rewrite; the check is scope-precise (`isShadowedAt` — a parameter named `fetch` silences only its own scope, not a top-level reference) and catalog-aware: **warn about an absent global only when nothing resolves** — a call callee the catalog resolves (`fetch({q})` with a tool `fetch`) or a member chain whose full path resolves (`crypto.read` with a tool `crypto_read`) rewrites through its own rule and stays warning-free. `runtime` only ever warns, so it never becomes a pass id
+- globals the sandbox lacks (the `runtime` group in `UNSUPPORTED_GLOBALS`, 27 non-distinctive rows: timers `setInterval`/`clearInterval`, `Intl`, `structuredClone`, `TextEncoder`/`TextDecoder`, `URL`/`URLSearchParams`, `crypto`, `fetch`, `process`, `require`, `Buffer`, plus `Atomics`, `WebAssembly`, `AbortController`, `Blob`, `Headers`, `Request`, `Response`, `FormData`, `localStorage`, `window`, `document`, `navigator`, and the browser-automation fixtures `page`/`context`) → one warning per identifier, never a rewrite; the check is scope-precise (`isShadowedAt` — a parameter named `fetch` silences only its own scope, not a top-level reference) and catalog-aware: **warn about an absent global only when nothing resolves** — a call callee the catalog resolves (`fetch({q})` with a tool `fetch`) or a member chain whose full path resolves (`crypto.read` with a tool `crypto_read`) rewrites through its own rule and stays warning-free. `runtime` only ever warns, so it never becomes a pass id
 - bare `search(...)` where `search` is a live catalog tool and is not shadowed → `tools.search(...)` (the `bare` group)
 - `searchTools("")` / `searchTools("  ")` / `` searchTools(``) `` — an empty query has no BM25 terms, so Pi's `searchTools` resolves to `[]` and the model's "list every tool" intent is silently lost → `ALL_TOOLS` (same `{ name, description }[]` shape; the awaited `await searchTools("")` form collapses to the bare `ALL_TOOLS`). A literal `{ limit: N }` becomes `ALL_TOOLS.slice(0, N)`; anything the rewrite cannot reproduce is left alone — a `namespace` option (its entries carry only name/description), a `.then`/`.catch`/`.finally` chain (an array has none), a non-blank query, and a script-bound `searchTools` (or `ALL_TOOLS`). Pass id `pi-search-empty(N)` (the `pi` group)
 
@@ -374,10 +380,14 @@ indistinguishable from Pi and is compiled as Pi (which is correct).
 - Non-erasable TypeScript: sucrase compiles `enum`/`namespace` into running
   JavaScript, where DeepSeek's erasable-only PTC reference would reject the
   program.
-- A compile-error excerpt describes the **compiled** script: after a fence strip,
+- A script-failure excerpt describes the **compiled** script: after a fence strip,
   a relocated `@options:` line or a dialect translation, the line numbers belong
   to the code pi ran (the header says so). It is redundant once pi ships its own
   excerpt — the guard skips a result that already contains one.
+- The multiline-string repair only takes the literal acorn pointed at, and only
+  when the whole script parses afterwards: a genuinely ambiguous nested heredoc
+  (shell single quotes ending the literal early, or a doubly-escaped `\\"`) is
+  returned unchanged, and the model gets the parse-error excerpt instead.
 - Identifier collisions: `web-search` / `web_search` both map to
   `tools.web_search`. Resolution is deterministic (the written raw name wins
   via the exact map; ambiguous fuzzy keys are dropped) and emits no warning.

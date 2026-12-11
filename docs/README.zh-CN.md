@@ -120,11 +120,12 @@ pi install npm:pi-codemode-guard
    （`script`、`source`、`javascript`、`input`、…）、嵌套的源码对象
    （`{ code: { language, content } }`）、单条 JSON 工具调用，以及 JSON 工具调用程序。
 2. **脚本编译**（`tool_call` 事件）。通过校验的 `code` 就地由 `compile.ts` 编译。
-3. **编译错误摘录**（`tool_result` 事件）。脚本无法解析时，pi 只报告
-   `SyntaxError: … at codemode.js:16:28`。本扩展会追加出错的那一行和指向它的
-   插入符（caret），内容取自 pi 实际运行的代码
+3. **脚本失败摘录**（`tool_result` 事件）。脚本失败时，pi 只报告
+   `SyntaxError: … at codemode.js:16:28`（运行时失败则是
+   `TypeError: … at <anonymous> (codemode.js:11:45)`）。本扩展会追加出错的那一行
+   和指向它的插入符（caret），内容取自 pi 实际运行的代码
    （[pi #12510](https://github.com/earendil-works/pi/issues/12510)）。见
-   [编译错误摘录](#编译错误摘录)。
+   [脚本失败摘录](#脚本失败摘录)。
 
 ### 编译 Pass
 
@@ -139,6 +140,7 @@ pi install npm:pi-codemode-guard
 | `vercel-typescript` | `const c: string = "London";` | `const c = "London";` |
 | `ptc-typescript` | `let total: number = 0;` | `let total = 0;` |
 | `strip-typescript` | `const n: number = 1;`（没有方言认领它） | `const n = 1;` |
+| `repair-multiline-string` | `tools.bash({command: "node <<'JS'\n…\nJS"})`（引号字面量里出现裸换行） | `tools.bash({command: `node <<'JS'\n…\nJS`})`（并附一条告警）|
 | `unwrap-iife` | `(async () => { … })();` | `…` |
 | `translate-statements` | 一次基于语句的翻译，覆盖所有方言构造 | OpenCode/Cloudflare/TanStack/Vercel/PTC/Codex 构造各自独立翻译 |
 | `opencode-dialect` | `await tools.orders.lookup({…})` | `await tools.orders_lookup({…})` |
@@ -162,7 +164,7 @@ JavaScript：它会跳过语句翻译，只在结果上运行 `await-async-calls
 依据整段检测出的单一方言。上表中的各方言 pass id 仅用于归因；一次编译可以同时
 列出多个（外加 `translate-statements`）。
 
-### 编译错误摘录
+### 脚本失败摘录
 
 如果走完所有 pass 后脚本仍无法解析，它会被原样返回，随后 pi 的沙箱只报告名字、
 消息和位置 —— 没有源码行。模型不得不在一段自己以单个 JSON 字符串写出的脚本里
@@ -188,8 +190,10 @@ hint: a JavaScript template literal interpolates ${...}; use a quoted string or 
 一个位置。
 
 它永远不会阻断调用：脚本已经跑过了，所以本扩展只追加诊断；若结果里已经有摘录
-（pi 上游修复了，或别的扩展加了），则原样保留。只展开 `SyntaxError` 的位置 ——
-运行时错误保持 pi 报告的形态。
+（pi 上游修复了，或别的扩展加了），则原样保留。QuickJS 的两种栈帧形态都会展开 ——
+编译错误的裸 `at codemode.js:L:C`，以及运行时失败的
+`at <anonymous> (codemode.js:L:C)` —— 因为两者都指向脚本里一个模型无从检索的位置。
+指向其它文件（如嵌套 `execute.js` 求值）的栈帧则忽略。
 
 ## 方言
 
@@ -407,9 +411,12 @@ PTC 的输出通道，与 Pi 兼容。
   `.then`/`.catch`/`.finally` 链会保留原调用（数组没有这些方法）；`namespace`
   选项会保留原调用（按 namespace 过滤的条目只有 `{ name, description }`，
   `ALL_TOOLS` 无法复现）；脚本自己绑定了 `searchTools` 或 `ALL_TOOLS` 时也会保留原调用。
-- 编译错误摘录描述的是**编译后**的脚本：若本扩展改写过来源（剥掉代码围栏、
-  搬移 `@options:` 行、翻译过方言），行号属于 pi 实际运行的代码，摘录头部会注明。
-  等 pi 自带摘录后它也就多余了 —— 结果中已有摘录时本扩展会跳过。
+- 脚本失败摘录描述的是**编译后**的脚本：若本扩展改写过来源（剥掉代码围栏、
+  把 `// @options:` 移到第一行、翻译方言），行号属于 pi 实际运行的代码，摘录抬头
+  会说明这一点。一旦 pi 自己带上摘录，它也会变得冗余 —— 本扩展会跳过已含摘录的结果。
+- 多行字符串修复只修它能验证的情况：`"`/`'` 字面量里的 heredoc 若转义可无损往返，
+  就会改成模板字面量；但真正有歧义的嵌套 heredoc（shell 单引号提前结束字面量、
+  双重转义造成的 `\\"`）会原样返回 —— 模型转而得到解析错误摘录。
 
 ## 安装
 
