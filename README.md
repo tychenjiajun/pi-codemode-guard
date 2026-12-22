@@ -533,9 +533,9 @@ the words of the compiled script, or `"all"` when it uses `api(`,
 `searchTools`, `describeTool`, `describeNamespace` or `ALL_TOOLS` — which the
 OpenCode/blank-query shims inject, so a translated search widens the reach to
 every MCP server (before 1.9 there was no reach, so this is new, not broken).
-On pi 1.10.0 the built-in `reachesTools` returns no tools: scripts wait for
-tools registered through `pi.registerPendingNamespace()`, and the guard
-forwards the definition's `reachesTools` unchanged.
+On pi 1.10.0 the built-in `reachesTools` returns no tools (unchanged in 1.11.0):
+scripts wait for tools registered through `pi.registerPendingNamespace()`,
+and the guard forwards the definition's `reachesTools` unchanged.
 
 ### Pi version compatibility
 
@@ -549,12 +549,12 @@ pi install npm:pi-codemode-guard@0.1.14   # pi 1.2.0 – 1.7.x
 
 | pi | install | what changes at this boundary |
 |---|---|---|
-| `≥ 1.8.0` (verified on 1.10.0) | `pi-codemode-guard@^0.2` (current) | 1.8.0 runs the script as `(async () => { … })` with the globals on `globalThis` (pi #11878), so a top-level `const tools` merely shadows the global and the 0.1 line's wrapper rename is gone. 1.9.0 adds namespaces (`tools.mcp.docs.search` → `tools.mcp__docs__search`), raw names (`tools["web-search"]`), case/punctuation members (`tools.Bash` for `tools.bash`), `api()` discovery, and `getScriptReach` — the catalog rewrites become shorthands, `api(...)` is awaited, and the search/keys shims widen MCP reach to “all” |
+| `≥ 1.8.0` (verified on 1.11.0) | `pi-codemode-guard@^0.2` (current) | 1.8.0 runs the script as `(async () => { … })` with the globals on `globalThis` (pi #11878), so a top-level `const tools` merely shadows the global and the 0.1 line's wrapper rename is gone. 1.9.0 adds namespaces (`tools.mcp.docs.search` → `tools.mcp__docs__search`), raw names (`tools["web-search"]`), case/punctuation members (`tools.Bash` for `tools.bash`), `api()` discovery, and `getScriptReach` — the catalog rewrites become shorthands, `api(...)` is awaited, and the search/keys shims widen MCP reach to “all” |
 | `1.2.0 – 1.7.x` | `pi-codemode-guard@0.1.14` (last 0.1.x, every fix included) | the script is the body of `(async (tools, console) => { … })`, so a top-level lexical `tools`/`console` is a `SyntaxError` — 0.1.14 still renames it (`rename-wrapper-params`), and it relocates a misplaced `// @options:`, which this pi range rejects |
 | `< 1.2.0` | — | a misplaced `// @options:` is only silently ignored, but no release is verified that far back; upgrade pi first |
 
 The 0.1 line also runs on pi ≥ 1.8.0 (the rename is harmless there) — 0.1.14
-itself was validated against 1.10.0 — but 0.2 is the supported line. There, a
+itself was validated against 1.11.0 — but 0.2 is the supported line. There, a
 script may declare its own `tools`/`console`; every rewrite pass is scope-aware,
 so the script's object is never flattened, awaited or bracket-rewritten.
 
